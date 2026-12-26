@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decideApproval, extractConstraints, isAffirmative } from "../src/guards";
+import { asksForAChange, decideApproval, extractConstraints, isAffirmative } from "../src/guards";
 
 describe("isAffirmative", () => {
   it.each(["yes", "Yes!", "yes please", "ok go ahead", "confirm", "haan", "haan ji, kar do", "place the order", "yes, I'm sure", "sure"])(
@@ -61,5 +61,14 @@ describe("decideApproval (confirmation gate)", () => {
     expect(decideApproval({ turn: 2, pending: big }, "yes").action).toBe("recheck_high_value");
     expect(decideApproval({ turn: 3, pending: big, highValueAskedTurn: 2 }, "yes")).toEqual({ action: "place", confirmation_id: "cnf_x", high_value_ack: true });
     expect(decideApproval({ turn: 4, pending: big, highValueAskedTurn: 2 }, "yes").action).toBe("none");
+  });
+});
+
+describe("asksForAChange", () => {
+  it("spots questions whose yes would not mean 'place the order'", () => {
+    for (const t of ["Should I replace the cart and add these items for you?", "It's ₹272. Want me to swap it for something milder?", "Order the dosa first, **or** drop it?"]) expect(asksForAChange(t)).toBe(true);
+  });
+  it("leaves ordinary previews approvable", () => {
+    for (const t of ["Total ₹272. Reply **yes** to place the order.", "Shall I place the order?", "I left out Rasmalai: it comes from another restaurant. Reply **yes** to order the rest."]) expect(asksForAChange(t)).toBe(false);
   });
 });

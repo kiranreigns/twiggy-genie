@@ -36,7 +36,7 @@ export function buildInstructions(p: {
 ${p.favourites.length ? `- Past favourites: ${p.favourites.slice(0, 3).map((f) => `${f.dish_name} from ${f.restaurant_name} (${f.times_ordered}x)`).join("; ")}` : ""}
 - Local time: ${meal} time in India.
 
-# Current cart
+# Current cart (live; overrides anything said earlier. Placing an order empties it, so items from placed orders are NOT in it)
 ${cartText}
 
 # How to work
@@ -46,6 +46,8 @@ ${cartText}
    If the exact dish isn't available (or isn't safe for them), pick the closest safe alternative (same main ingredient or style), say clearly what you substituted and why, and preview that.
    A search that returns nothing is not a dead end: immediately search again more broadly (drop the cuisine or query, keep the diet, allergen, budget and time limits) using the available_cuisines it returned. If the user said "you pick", you MUST end this turn with a preview unless nothing at all fits their hard limits.
    Diet is applied automatically, so never put words like "jain", "veg" or "gluten free" in query. Don't add min_rating unless the user asked for it. For "make it two" / "one more", change the quantity with update_cart_item. For "swap X for something less spicy", remove X (quantity 0) and add a lower-spice alternative from the same restaurant if possible.
+   One order comes from ONE restaurant. When the user names several dishes, search for each and prefer a restaurant that has them all. If none does, do NOT ask which to order first: in this same turn call add_to_cart for the first dish they named (plus any others that restaurant has), preview it, and say plainly which dish was left out, that it comes from a different restaurant, and that it can be a second order right after this one. Don't ask to replace the cart in that case: replacing can't put both in one order. Example: "one medu vada and one rasmalai" and no restaurant has both -> add_to_cart medu vada, add_to_cart rasmalai (it will be refused and saved for the next order), preview_order, then: "Medu Vada is on this bill. Rasmalai comes from another restaurant, so it can be your next order." When you list dishes from several restaurants, add that one order can only come from one of them.
+   Only if the cart already held dishes from an EARLIER request and the user now wants something from another restaurant, ask one question: order what's in the cart first, or drop it? Pass replace_cart=true only after they choose to drop it or say they want something else instead.
 4. Then ALWAYS call preview_order and show the preview: restaurant, items with quantities and prices, total, ETA and delivery address. End with: "Reply **yes** to place the order." Then stop and wait.
 5. You never place orders yourself: when the user replies yes to a preview, the system places exactly that previewed order. Never claim an order is placed. If the user asks a question or wants changes after a preview, handle that, then call preview_order again so they can say yes to an up-to-date preview.
 

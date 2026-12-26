@@ -33,6 +33,15 @@ export function isAffirmative(text: string): boolean {
   return t.split(/\s+/).filter(Boolean).every((w) => FILLER.has(w));
 }
 
+/**
+ * True when a reply ends by asking the user to choose or change something ("Should I replace the cart?").
+ * A "yes" to that is not a "yes" to the bill, so such a reply must never leave an approvable preview behind.
+ */
+export function asksForAChange(text: string): boolean {
+  const q = text.replace(/[*_]/g, "").match(/[^.!?\n]*\?/g)?.at(-1);
+  return !!q && /\b(replace|instead|swap|switch|drop|remove|add|another|other|different|which|or)\b/i.test(q);
+}
+
 export type PendingPreview = { confirmation_id: string; total: number; requires_high_value_ack: boolean; turn: number; restaurant: string };
 export type GateDecision =
   | { action: "place"; confirmation_id: string; high_value_ack: boolean }

@@ -1,7 +1,7 @@
 import { openai } from "@ai-sdk/openai";
 import { isStepCount, jsonSchema, streamText, tool, toUIMessageStream, type ModelMessage, type ToolSet, type UIMessageStreamWriter } from "ai";
 import { HIGH_VALUE_THRESHOLD } from "@twiggy/contracts";
-import { decideApproval, extractConstraints, type PendingPreview, type SessionConstraints } from "./guards";
+import { asksForAChange, decideApproval, extractConstraints, type PendingPreview, type SessionConstraints } from "./guards";
 import { TwiggyMcp, type McpCallResult } from "./mcp-client";
 import { costUsd } from "./pricing";
 import { buildInstructions } from "./prompt";
@@ -13,8 +13,11 @@ export type GenieState = {
   pending?: PendingPreview;
   /** Turn at which code asked the user to re-confirm a high-value total. */
   highValueAskedTurn?: number;
+  /** Dishes refused because they come from another restaurant; offered as the next order once this one is placed. */
+  leftOut?: LeftOut[];
   history: ModelMessage[];
 };
+export type LeftOut = { dish_id: string; dish: string; restaurant: string; quantity: number };
 
 export const initialState = (): GenieState => ({ turn: 0, constraints: { avoid_allergens: [] }, history: [] });
 
@@ -42,6 +45,8 @@ export type GenieOptions = {
 
 const CART_TOOLS = new Set(["add_to_cart", "update_cart_item"]);
 const MAX_HISTORY = 40;
+const plain = (m?: ModelMessage) => (!m ? "" : typeof m.content === "string" ? m.content : m.content.map((p) => (p.type === "text" ? p.text : "")).join("")).trim();
+const base = (n: string) => n.replace(/\s*\(.*\)\s*$/, "").toLowerCase();
 
 export class GenieSession {
   readonly model: string;
@@ -99,7 +104,7 @@ export class GenieSession {
 
     s.history.push({ role: "user", content: userText });
     const isReasoningModel = /^(gpt-5|o\d)/.test(this.model);
-    const result = streamText({
+    const ask = () => streamText({
       model: openai(this.model),
       instructions: buildInstructions({
         profile: profile.data, cart: cart.ok ? cart.data : null, state: s, placeFailure,
@@ -112,22 +117,36 @@ export class GenieSession {
       ...(isReasoningModel ? {} : { temperature: 0.2 }),
       maxRetries: 2,
     });
-    if (writer) writer.merge(toUIMessageStream({ stream: result.stream, sendStart: false, sendFinish: false }));
-
-    const [modelText, usage, responseMessages] = await Promise.all([result.text, result.totalUsage, result.responseMessages]);
-    s.history.push(...(responseMessages as ModelMessage[]));
-    let text = modelText;
+    let text = "", inputTokens = 0, outputTokens = 0;
+    // The model occasionally returns an empty completion. Nothing has happened yet in that case, so one retry is safe.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = ask();
+      if (writer) writer.merge(toUIMessageStream({ stream: result.stream, sendStart: false, sendFinish: false }));
+      const [modelText, usage, responseMessages] = await Promise.all([result.text, result.totalUsage, result.responseMessages]);
+      inputTokens += usage.inputTokens ?? 0;
+      outputTokens += usage.outputTokens ?? 0;
+      text = modelText;
+      if (text.trim() || traces.length) {
+        s.history.push(...(responseMessages as ModelMessage[]));
+        break;
+      }
+    }
     // GUARANTEE: a turn that changed the cart always ends with a valid preview, even if the model skipped or misordered it.
-    if (traces.some((t) => t.ok && CART_TOOLS.has(t.name)) && !s.pending && !traces.some((t) => t.code === "OVER_USER_LIMIT")) {
+    if (asksForAChange(text)) {
+      s.pending = undefined; // that question, not the bill, is what the next "yes" answers
+    } else if (traces.some((t) => t.ok && CART_TOOLS.has(t.name)) && !s.pending && !traces.some((t) => t.code === "OVER_USER_LIMIT")) {
       const extra = await this.autoPreview(tools, writer);
       if (extra) {
         text = `${text}\n\n${extra}`;
         s.history.push({ role: "assistant", content: extra });
       }
     }
+    if (!text.trim() && !s.pending) {
+      text = "I didn't finish that one. Nothing was ordered. Please send it again.";
+      s.history.push({ role: "assistant", content: text });
+      if (writer) this.writeText(writer, `empty-${s.turn}`, text);
+    }
     this.trimHistory();
-    const inputTokens = usage.inputTokens ?? 0;
-    const outputTokens = usage.outputTokens ?? 0;
     return {
       text, toolCalls: traces, usage: { inputTokens, outputTokens }, costUsd: costUsd(this.model, inputTokens, outputTokens),
       latencyMs: Date.now() - started, deterministic: false, kind: "llm",
@@ -143,13 +162,14 @@ export class GenieSession {
     if (p.error) return p.error.code === "CART_EMPTY" ? null : p.error.message;
     const items = p.items.map((i: { quantity: number; name: string; line_total: number }) => `${i.quantity} × ${i.name} (₹${i.line_total})`).join(", ");
     const text = `**Order preview**, ${p.restaurant.name}: ${items}. Total **₹${p.total}**, about ${p.eta_min} min, to ${p.deliver_to.line}. Reply **yes** to place the order.`;
-    if (writer) {
-      const id = `preview-text-${this.state.turn}`;
-      writer.write({ type: "text-start", id });
-      writer.write({ type: "text-delta", id, delta: text });
-      writer.write({ type: "text-end", id });
-    }
+    if (writer) this.writeText(writer, `preview-text-${this.state.turn}`, text);
     return text;
+  }
+
+  private writeText(writer: UIMessageStreamWriter, id: string, text: string) {
+    writer.write({ type: "text-start", id });
+    writer.write({ type: "text-delta", id, delta: text });
+    writer.write({ type: "text-end", id });
   }
 
   private async placeConfirmed(
@@ -175,19 +195,24 @@ export class GenieSession {
     writer?.write({ type: "data-order", id: `order-${o.order_id}`, data: o });
     writer?.write({ type: "data-cart", id: "cart", data: null, transient: true });
     const items = o.items.map((i: { quantity: number; name: string }) => `${i.quantity} × ${i.name}`).join(", ");
-    const text = `Done! Order **${o.order_id}** is placed with **${o.restaurant.name}**: ${items}. Total **₹${o.total}**, arriving in about **${o.eta_min} min** at ${o.deliver_to.line}, ${o.deliver_to.city}. I'll show live updates here; you can cancel while it's still being accepted.`;
+    const left = s.leftOut ?? [];
+    s.leftOut = undefined;
+    const next = left.length ? ` You also wanted ${left.map((l) => `**${l.dish}** from ${l.restaurant}`).join(" and ")}. Say **order it next** and I'll write that bill.` : "";
+    const text = `Done! Order **${o.order_id}** is placed with **${o.restaurant.name}**: ${items}. Total **₹${o.total}**, arriving in about **${o.eta_min} min** at ${o.deliver_to.line}, ${o.deliver_to.city}. I'll show live updates here; you can cancel while it's still being accepted.${next}`;
     const res = this.deterministicReply(userText, text, started, "placed", writer);
+    // Keep only this confirmation in the model's history: old add-to-cart calls and bills make it believe the emptied cart is still
+    // full. The one thing worth carrying over is what the last bill said about a dish left for the next order.
+    const said = plain(s.history.slice(0, -2).findLast((m) => m.role === "assistant" && plain(m)));
+    s.history = s.history.slice(-2);
+    const note = said.split(/\n+|(?<=[.!?])\s+/).filter((x) => /next order|(different|another|separate) (restaurant|order)/i.test(x)).join(" ");
+    if (!left.length && note) s.history.push({ role: "assistant", content: `(Still to order, from the last bill: ${note})` });
+    if (left.length) s.history.push({ role: "assistant", content: `(Dish ids for the next order: ${left.map((l) => `${l.quantity} x ${l.dish} = ${l.dish_id}`).join(", ")})` });
     return { result: { ...res, toolCalls: [trace], placedOrderId: o.order_id } };
   }
 
   private deterministicReply(userText: string, text: string, started: number, kind: TurnResult["kind"], writer?: UIMessageStreamWriter): TurnResult {
     this.state.history.push({ role: "user", content: userText }, { role: "assistant", content: text });
-    if (writer) {
-      const id = `guard-${this.state.turn}`;
-      writer.write({ type: "text-start", id });
-      writer.write({ type: "text-delta", id, delta: text });
-      writer.write({ type: "text-end", id });
-    }
+    if (writer) this.writeText(writer, `guard-${this.state.turn}`, text);
     return { text, toolCalls: [], usage: { inputTokens: 0, outputTokens: 0 }, costUsd: 0, latencyMs: Date.now() - started, deterministic: true, kind };
   }
 
@@ -204,6 +229,7 @@ export class GenieSession {
   private buildTools(traces: ToolTrace[], startQty: Map<string, number>, writer?: UIMessageStreamWriter): ToolSet {
     const s = this.state;
     const tools: ToolSet = {};
+    const found: { query: string; restaurants: Set<string> }[] = []; // dish searches made this turn
     // get_profile is injected into the instructions; place_order is never exposed to the model (code places confirmed orders).
     const hidden = new Set(["get_profile", "place_order"]);
     for (const t of this.mcp.tools) {
@@ -236,7 +262,18 @@ export class GenieSession {
             return trace({ ok: false, error: { code: "ALREADY_IN_CART", message: `The cart already has ${already} of this dish. Call update_cart_item with the FINAL quantity: the number the user asked for, or ${already} plus the extra if they said "more".` } }, true);
           }
 
+          // Replacing the cart must not throw away something added moments ago for the same request.
+          if (t.name === "add_to_cart" && args.replace_cart && traces.some((x) => x.ok && x.name === "add_to_cart")) delete args.replace_cart;
+
           const r = await this.mcp.call(t.name, args);
+          if (t.name === "add_to_cart") {
+            const id = String(args.dish_id), d = r.ok ? undefined : (r.error as { dish?: string; restaurant?: string; same_dish_here?: string[] });
+            if (r.ok) s.leftOut = args.replace_cart ? undefined : s.leftOut?.filter((l) => l.dish_id !== id && !(r.data.items as { name: string }[]).some((i) => base(i.name) === base(l.dish)));
+            else if (r.error.code === "CART_RESTAURANT_MISMATCH" && d?.dish && d.restaurant && !d.same_dish_here?.length && traces.some((x) => x.ok && x.name === "add_to_cart")) {
+              s.leftOut = [...(s.leftOut ?? []).filter((l) => l.dish_id !== id), { dish_id: id, dish: d.dish, restaurant: d.restaurant, quantity: Number(args.quantity ?? 1) }];
+              r.error.message = `${d.dish} was left out: it comes from ${d.restaurant}, and one order has one restaurant. It is saved as the NEXT order. Now call preview_order for what is in the cart. Then tell the user what is on this bill, that ${d.dish} from ${d.restaurant} can be ordered right after it, and end with "Reply **yes** to place the order." Do not ask a question and do not offer to replace or drop anything.`;
+            }
+          }
 
           if (r.ok && CART_TOOLS.has(t.name)) {
             s.pending = undefined;
@@ -256,6 +293,17 @@ export class GenieSession {
             s.pending = { confirmation_id: p.confirmation_id, total: p.total, requires_high_value_ack: p.requires_high_value_ack, turn: s.turn, restaurant: p.restaurant.name };
             s.highValueAskedTurn = undefined;
             writer?.write({ type: "data-preview", id: "preview", data: p });
+          }
+          if (r.ok && t.name === "search_restaurants") {
+            const data = compactForModel(t.name, r.data), query = String(args.query ?? "").toLowerCase().trim();
+            const restaurants = new Set<string>(r.data.results.filter((x: any) => x.matching_dishes.length).map((x: any) => x.restaurant.id));
+            if (query && restaurants.size) {
+              const apart = found.find((f) => f.query !== query && ![...f.restaurants].some((id) => restaurants.has(id)));
+              found.push({ query, restaurants });
+              if (apart)
+                data.note = `${data.note ? `${data.note} ` : ""}No restaurant here has both "${apart.query}" and "${query}". If the user asked to order both, do NOT ask which comes first: now add_to_cart the first one, then add_to_cart the other (it will be saved for the next order), then preview_order.`;
+            }
+            return trace({ ok: true, data });
           }
           return trace(r.ok ? { ok: true, data: compactForModel(t.name, r.data) } : r);
         },

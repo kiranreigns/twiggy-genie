@@ -39,7 +39,7 @@ export async function POST(req: Request) {
         conv.data.state.genie ?? initialState(),
       );
       const r = await session.turn(text, writer);
-      writer.write({ type: "data-turn", id: `turn-${session.state.turn}`, data: { latencyMs: r.latencyMs, tokens: r.usage, toolCalls: r.toolCalls.length } });
+      writer.write({ type: "data-turn", id: `turn-${session.state.turn}`, data: { kind: r.kind, awaitingYes: !!session.state.pending, latencyMs: r.latencyMs, tokens: r.usage, toolCalls: r.toolCalls.length } });
       writer.write({ type: "finish" });
     },
     onError: (e) => {
