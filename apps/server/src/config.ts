@@ -1,0 +1,33 @@
+import { z } from "zod";
+
+const bool = z.union([z.boolean(), z.string()]).transform((v) => v === true || v === "true" || v === "1");
+
+const Env = z.object({
+  NODE_ENV: z.string().default("development"),
+  PORT: z.coerce.number().int().default(4000),
+  HOST: z.string().default("0.0.0.0"),
+  PUBLIC_BASE_URL: z.string().url().default("http://localhost:4000"),
+  DATABASE_URL: z.string().min(1),
+  JWT_SECRET: z.string().min(16),
+  CORS_ORIGINS: z.string().default("http://localhost:3000"),
+  EVAL_TOKEN_ENABLED: bool.default(true),
+  ENFORCE_OPEN_HOURS: bool.default(false),
+  SIM_SPEED: z.coerce.number().positive().default(1),
+  SIM_ENABLED: bool.default(true),
+  DELIVERY_FEE: z.coerce.number().int().min(0).default(0),
+  PREVIEW_TTL_SECONDS: z.coerce.number().int().positive().default(600),
+  EVAL_TOKEN_TTL_HOURS: z.coerce.number().positive().default(24),
+  MCP_TOKEN_TTL_DAYS: z.coerce.number().positive().default(30),
+  LOG_LEVEL: z.string().default("info"),
+});
+export type Config = z.infer<typeof Env> & { corsOrigins: string[] };
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const parsed = Env.safeParse(env);
+  if (!parsed.success) {
+    throw new Error(`Invalid environment: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
+  }
+  const c = parsed.data;
+  if (c.NODE_ENV === "production" && c.JWT_SECRET.startsWith("change-me")) throw new Error("Set a real JWT_SECRET in production");
+  return { ...c, corsOrigins: c.CORS_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean) };
+}
