@@ -1,0 +1,12 @@
+node_modules
+.env
+.env.local
+.next
+dist
+*.log
+evals/results/*.json
+!evals/results/latest.json
+!evals/results/.gitkeep
+.DS_Store
+.playwright-mcp
+!evals/results/final-run-*.json

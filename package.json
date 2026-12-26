@@ -1,0 +1,27 @@
+{
+  "name": "twiggy-genie",
+  "private": true,
+  "type": "module",
+  "workspaces": ["packages/*", "apps/*", "evals"],
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "db:up": "docker compose up -d postgres",
+    "db:migrate": "npm run migrate -w @twiggy/db",
+    "db:seed": "npm run seed -w @twiggy/db",
+    "dev:server": "npm run dev -w @twiggy/server",
+    "dev:web": "npm run dev -w @twiggy/web",
+    "start:server": "npm run start -w @twiggy/server",
+    "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "eval": "tsx --env-file-if-exists=.env evals/run-evals.ts",
+    "eval:scenarios": "tsx --env-file-if-exists=.env evals/scenarios.ts",
+    "chat": "npm run chat -w @twiggy/agent"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

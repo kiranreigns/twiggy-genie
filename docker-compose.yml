@@ -1,0 +1,28 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: twiggy
+      POSTGRES_PASSWORD: twiggy
+      POSTGRES_DB: twiggy
+    ports: ["5433:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U twiggy"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  server:
+    build: .
+    profiles: ["full"]
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      DATABASE_URL: postgres://twiggy:twiggy@postgres:5432/twiggy
+      JWT_SECRET: ${JWT_SECRET:-dev-only-change-me-please-1234567890}
+      PUBLIC_BASE_URL: http://localhost:4000
+      CORS_ORIGINS: http://localhost:3000
+      NODE_ENV: development
+    ports: ["4000:4000"]
+volumes:
+  pgdata:
