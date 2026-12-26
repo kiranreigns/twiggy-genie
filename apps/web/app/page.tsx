@@ -1,0 +1,18 @@
+"use client";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import type { UIMessage } from "ai";
+import { Genie } from "@/components/Genie";
+import { j, type Profile } from "@/lib/types";
+
+export default function Home() {
+  const router = useRouter();
+  const [data, setData] = useState<{ profile: Profile; conv: { id: string; messages: UIMessage[] } } | null>(null);
+  useEffect(() => {
+    Promise.all([j<Profile>("/api/me"), j<{ id: string; messages: UIMessage[] }>("/api/conversations/latest")])
+      .then(([profile, conv]) => setData({ profile, conv }))
+      .catch(() => router.push("/login"));
+  }, [router]);
+  if (!data) return <p className="p-8 text-stone-400">Loading…</p>;
+  return <Genie profile={data.profile} conversationId={data.conv.id} initialMessages={data.conv.messages} />;
+}
