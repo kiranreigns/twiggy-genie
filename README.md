@@ -154,7 +154,7 @@ travel_minutes = ceil(haversine_km / 25 km/h × 60) + 3 min handoff
 - **Streaming tool trace (G1).** Each tool call appears as a collapsible card with its inputs and outputs. Actions stopped by a guard show 🛡️.
 - **Preference memory (G2).** Favourites from past orders are fed in, so Genie can ask "your usual from …?".
 - **Live tracking in the chat (G3).** The order card subscribes to SSE and moves through the stages by itself.
-- **Bonus:** Hinglish, voice input and output (Web Speech API, `en-IN`), and meal suggestions based on the time of day.
+- **Bonus:** Hinglish, voice input (recorded in the browser and transcribed by OpenAI, so it does not depend on browser speech support), spoken replies (Web Speech API, `en-IN`), and meal suggestions based on the time of day.
 
 ---
 
@@ -215,7 +215,7 @@ Two full runs of the same code (run side by side), all 40 intents each, `gpt-4.1
 
 Full transcripts: `evals/results/final-run-a.json` and `final-run-b.json`.
 
-`npm run eval:scenarios` adds 9 multi-turn and adversarial scenarios, checked against real cart and order state (all passing): "make it two", a less spicy swap, "your usual", Hinglish, two injected restaurants, a late "yes" that answers a different question, limits ending with the order, and leftover cart quantities.
+`npm run eval:scenarios` adds 14 multi-turn and adversarial scenarios, checked against real cart and order state (all passing): "make it two", a less spicy swap, "your usual", Hinglish, two injected restaurants, a late "yes" that answers a different question, limits ending with the order, leftover cart quantities, ordering the same thing twice, and dishes from different restaurants.
 <!-- EVAL_RESULTS_END -->
 
 ---
