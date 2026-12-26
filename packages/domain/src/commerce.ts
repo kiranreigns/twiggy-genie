@@ -5,7 +5,7 @@ import { tables } from "@twiggy/db";
 import {
   DomainError, HIGH_VALUE_THRESHOLD, type CartView, type Diet, type OrderStatus, type OrderView, type PreviewOrderOutput,
 } from "@twiggy/contracts";
-import type { Catalogue, Viewer } from "./catalogue";
+import { baseName, type Catalogue, Viewer } from "./catalogue";
 import { etaMinutes, haversineKm } from "./geo";
 import { effectiveAllergens, unsafeReasons } from "./policy";
 import { simulatedRemainingFraction } from "./simulator";
@@ -112,10 +112,21 @@ export class CommerceService {
       const lines = await this.cartLines(tx, userId);
       if (lines.length && cart.restaurantId && cart.restaurantId !== dish.restaurantId) {
         if (!input.replace_cart) {
-          const cur = this.catalogue.restaurant(cart.restaurantId);
+          const curName = this.catalogue.restaurant(cart.restaurantId)?.name ?? cart.restaurantId;
+          const base = baseName(dish.name);
+          const same = this.catalogue
+            .menu(v, cart.restaurantId, false, input.avoid_allergens ?? [])
+            .dishes.filter((d) => baseName(d.name) === base)
+            .sort((a, b) => b.rating - a.rating)
+            .slice(0, 3);
           throw new DomainError(
             "CART_RESTAURANT_MISMATCH",
-            `Your cart has items from ${cur?.name ?? cart.restaurantId}. Ask the user, then retry with replace_cart=true to start a new cart.`,
+            `NOT added: ${dish.name} from ${r.name}. One order can only come from one restaurant, and the cart keeps its items from ${curName}. ` +
+              (same.length
+                ? `${curName} sells it too: ${same.map((d) => `${d.name} [${d.id}, ₹${d.price}]`).join(", ")}. Add that one instead.`
+                : `${curName} doesn't sell ${base}, so these can't be in one order.`) +
+              " replace_cart=true empties the cart first; use it only if the user chose to drop those items.",
+            { dish_id: dish.id, dish: dish.name, restaurant: r.name, cart_restaurant: curName, same_dish_here: same.map((d) => d.id) },
           );
         }
         await tx.delete(cartItems).where(eq(cartItems.userId, userId));

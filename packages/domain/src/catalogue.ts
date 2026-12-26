@@ -15,6 +15,9 @@ export type Viewer = { diet: Diet; allergens: string[]; location: { lat: number;
 
 export type CatalogueOptions = { enforceOpenHours: boolean; now?: () => Date };
 
+/** "Medu Vada (Combo)" -> "Medu Vada" */
+export const baseName = (name: string) => name.replace(/\s*\(.*\)\s*$/, "");
+
 /**
  * The catalogue (120 restaurants / 3,000 dishes) is read-mostly, so it is cached in memory and refreshed
  * periodically. All order-affecting checks are re-done against this data inside the write transactions.
@@ -104,6 +107,22 @@ export class Catalogue {
   }
 
   search(v: Viewer, q: SearchRestaurantsInput): SearchRestaurantsOutput {
+    const one = this.searchFor(v, q);
+    if (!q.query || one.results.some((r) => r.matching_dishes.length)) return one;
+    // Nothing matches every word: the query may list several dishes ("masala dosa idli sambar medu vada").
+    const list = this.dishesNamedIn(q.query);
+    return list.length > 1 ? this.searchFor(v, q, list) : one;
+  }
+
+  /** Dish names (without size suffixes) whose every word appears in the text; "Masala Dosa" is dropped if "Mysore Masala Dosa" is there. */
+  private dishesNamedIn(text: string): string[] {
+    const words = new Set(tokens(text));
+    const names = [...new Set([...this.dishesByRestaurant.values()].flat().map((d) => baseName(d.name)))].map((name) => ({ name, t: tokens(name) }));
+    const hit = names.filter((n) => n.t.length && n.t.every((w) => words.has(w)));
+    return hit.filter((n) => !hit.some((o) => o !== n && o.t.length > n.t.length && n.t.every((w) => o.t.includes(w)))).map((n) => n.name);
+  }
+
+  private searchFor(v: Viewer, q: SearchRestaurantsInput, wanted?: string[]): SearchRestaurantsOutput {
     const avoid = effectiveAllergens(v.allergens, q.avoid_allergens ?? []);
     const limit = q.limit ?? 6;
     const allTokens = q.query ? tokens(q.query) : [];
@@ -140,7 +159,9 @@ export class Catalogue {
         if (q.veg_only && d.vegType !== "veg") continue;
         const view = this.dishView(d, v, avoid, km);
         if (q.max_eta_min !== undefined && view.eta_min > q.max_eta_min) continue;
-        if (qTokens.length && !nameMatch) {
+        if (wanted) {
+          if (!wanted.includes(baseName(d.name))) continue;
+        } else if (qTokens.length && !nameMatch) {
           const dishHit = dishTokens.length ? allTokensIn(dishTokens, d.name) : cuisineMatch;
           if (!dishHit && !(cuisineMatch && !dishTokens.length)) continue;
         }
@@ -155,8 +176,16 @@ export class Catalogue {
       }
       safe.sort((a, b) => b.rating - a.rating || a.price - b.price);
       const best = safe[0];
+      const covered = wanted?.filter((w) => safe.some((d) => baseName(d.name) === w)) ?? [];
+      if (wanted) {
+        // Show the best version of each requested dish before any alternatives.
+        const firsts = covered.map((w) => safe.find((d) => baseName(d.name) === w)!);
+        safe.splice(0, safe.length, ...firsts, ...safe.filter((d) => !firsts.includes(d)));
+      }
       const score =
         (nameMatch ? 10 + nameSim * 10 : 0) +
+        covered.length * 30 +
+        (wanted && norm(q.query!).includes(norm(r.name)) ? 15 : 0) +
         (safe.length ? 5 : 0) +
         (best?.rating ?? 0) +
         r.rating * 0.5 -
@@ -171,6 +200,12 @@ export class Catalogue {
     const results = scored.map((s) => s.out).filter((o) => o.matching_dishes.length > 0 || o.hidden_unsafe_count > 0).slice(0, limit);
 
     let note: string | undefined;
+    const top = results[0];
+    if (wanted && top?.matching_dishes.length) {
+      const has = wanted.filter((w) => top.matching_dishes.some((d) => baseName(d.name) === w));
+      const missing = wanted.filter((w) => !has.includes(w));
+      note = `Several dishes requested. ${top.restaurant.name} has ${has.join(", ")}${missing.length ? `, but not ${missing.join(", ")}` : ", so all of them fit in one order"}.`;
+    }
     if (!results.some((r) => r.matching_dishes.length)) {
       note = results.length
         ? "Matches exist but every one conflicts with the user's diet or allergens. Offer a safe alternative instead."

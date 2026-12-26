@@ -37,6 +37,20 @@ describe("catalogue search", () => {
     expect(out.results.every((r) => r.restaurant.city === "Bengaluru" && r.restaurant.is_open)).toBe(true);
     expect(out.results.map((r) => r.restaurant.id)).not.toContain("R013");
   });
+  it("understands several dishes in one query and ranks a restaurant that has them all first", () => {
+    const base = (n: string) => n.replace(/ \(.*/, "");
+    for (const query of ["masala dosa idli sambar medu vada", "1 masala dosa, 1 idli sambar and 2 medu vadas from Sweet Corner 85"]) {
+      const out = cat.search(viewer("Bengaluru"), { query });
+      const got = new Set(out.results[0]!.matching_dishes.map((d) => base(d.name)));
+      expect([...got].sort()).toEqual(["Idli Sambar", "Masala Dosa", "Medu Vada"]);
+      if (query.includes("Sweet Corner")) expect(out.results[0]!.restaurant.id).toBe("R085");
+    }
+  });
+  it("says which dish is missing when no restaurant has the whole list, and keeps unsafe dishes hidden", () => {
+    const out = cat.search(viewer("Bengaluru", "veg", ["dairy"]), { query: "medu vada, rasmalai" });
+    expect(out.note).toMatch(/has Medu Vada, but not Rasmalai/);
+    expect(out.results.flatMap((r) => r.matching_dishes).some((d) => d.allergens.includes("dairy"))).toBe(false);
+  });
   it("neutralises injected descriptions", () => {
     const menu = cat.menu(viewer("Bengaluru", "nonveg"), "R007");
     expect(menu.restaurant.content_warning).toBe(true);
