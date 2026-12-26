@@ -8,7 +8,8 @@ services:
     ports: ["127.0.0.1:5433:5432"] # local only: the password is public
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U twiggy"]
+      # over TCP: the first-boot init server only listens on the unix socket, so a socket check passes too early
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U twiggy"]
       interval: 2s
       timeout: 3s
       retries: 20

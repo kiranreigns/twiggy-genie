@@ -23,6 +23,7 @@ cp .env.example .env            # then set OPENAI_API_KEY (needed for Genie and 
 npm install
 npm run db:up                   # Postgres 17 in Docker (port 5433)
 npm run db:migrate && npm run db:seed
+# then, in two separate terminals:
 npm run dev:server              # API + MCP on http://localhost:4000
 npm run dev:web                 # Genie on http://localhost:3000
 ```
