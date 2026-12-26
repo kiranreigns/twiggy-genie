@@ -1,29 +1,99 @@
 "use client";
 import { useChat } from "@ai-sdk/react";
+import { ArrowUp, Microphone, NotePencil, SignOut, SpeakerHigh, SpeakerSlash, Stop, UserCircle } from "@phosphor-icons/react";
 import { DefaultChatTransport, getToolName, isToolUIPart, type UIMessage } from "ai";
-import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import ReactMarkdown from "react-markdown";
-import { CartPanel, LiveOrderCard, PreviewCard } from "./Cards";
-import { ToolTrace } from "./ToolTrace";
+import { gsap, reducedMotion, secs, useGSAP } from "@/lib/gsap";
 import { j, type Cart, type Order, type Preview, type Profile } from "@/lib/types";
+import { useVoice } from "@/lib/voice";
+import { DishShelf, LiveOrderCard, type Pick, PreviewCard } from "./Cards";
+import { CartPanel } from "./CartPanel";
+import { Craving } from "./Craving";
+import { allergenName } from "./FoodProfile";
+import { Rupees } from "./Rupees";
+import { Sheet } from "./Sheet";
+import { type Step, ToolTrace } from "./ToolTrace";
 
-function suggestions(): string[] {
-  const h = new Date().getHours();
-  const meal = h < 11 ? "breakfast" : h < 16 ? "lunch" : h < 19 ? "evening snack" : "dinner";
-  return [
-    `Something spicy under ₹300 that arrives in 30 minutes`,
-    `A light ${meal} under ₹250`,
-    `A dessert under ₹150`,
-    `Kuch chatpata order karo, 200 ke andar`,
-  ];
+const WIDE = "(min-width: 1024px)";
+const useWide = () => useSyncExternalStore((f) => { const m = matchMedia(WIDE); m.addEventListener("change", f); return () => m.removeEventListener("change", f); }, () => matchMedia(WIDE).matches, () => true);
+
+/** Shows while Genie works: steam off a hot katori. */
+function Steam() {
+  const el = useRef<HTMLDivElement>(null);
+  useGSAP(() => {
+    if (reducedMotion()) return;
+    gsap.fromTo(".wisp", { strokeDashoffset: 1, opacity: 0 }, { keyframes: [{ strokeDashoffset: 0.3, opacity: 1, duration: 0.7 }, { strokeDashoffset: -0.6, opacity: 0, duration: 0.8 }], stagger: { each: 0.28, repeat: -1 }, ease: "sine.inOut" });
+  }, { scope: el });
+  return (
+    <div ref={el} className="flex items-center gap-3 py-2" role="status">
+      <svg viewBox="0 0 48 48" className="size-11" aria-hidden>
+        {[16, 24, 32].map((x) => <path key={x} className="wisp" d={`M${x} 24c-5-5 5-8 0-13s3-6 0-9`} pathLength={1} strokeDasharray="0.6 1" fill="none" stroke="#d81b60" strokeWidth={3} strokeLinecap="round" />)}
+        <path d="M6 28h36c0 10-7 16-18 16S6 38 6 28Z" fill="#aebbc2" /><rect x={4} y={26} width={40} height={5} rx={2.5} fill="#2b1033" />
+      </svg>
+      <span className="text-ink-soft">Genie is on it</span>
+    </div>
+  );
+}
+
+/** Groups consecutive tool calls so a turn reads as steps, then answer, then things to act on. */
+function layout(m: UIMessage) {
+  const out: ({ t: "text"; text: string } | { t: "steps"; steps: Step[] } | { t: "preview"; data: Preview } | { t: "order"; data: Order })[] = [];
+  const picks = new Map<string, Pick>();
+  m.parts.forEach((p, i) => {
+    if (p.type === "text") { if (p.text.trim()) out.push({ t: "text", text: p.text }); return; }
+    if (p.type === "data-preview") { out.push({ t: "preview", data: (p as any).data }); return; }
+    if (p.type === "data-order") { out.push({ t: "order", data: (p as any).data }); return; }
+    if (!isToolUIPart(p)) return;
+    const tp = p as any, name = getToolName(p), last = out.at(-1);
+    const step: Step = { id: tp.toolCallId ?? String(i), name, state: tp.state, input: tp.input, output: tp.output, errorText: tp.errorText };
+    last?.t === "steps" ? last.steps.push(step) : out.push({ t: "steps", steps: [step] });
+    if (name === "search_restaurants")
+      for (const r of tp.output?.results ?? []) for (const d of (r.dishes ?? []).slice(0, 3)) if (r.restaurant.is_open !== false) picks.set(d.id, { ...d, restaurant: r.restaurant.name });
+  });
+  const acted = out.some((b) => b.t === "preview" || b.t === "order");
+  // The bill goes last, next to the composer: it is the thing to act on.
+  out.sort((a, b) => Number(a.t === "preview") - Number(b.t === "preview"));
+  return { blocks: out, picks: acted ? [] : [...picks.values()].slice(0, 12), turn: (m.parts.find((p) => p.type === "data-turn") as any)?.data as { kind?: string; awaitingYes?: boolean } | undefined };
+}
+
+function Message({ m, last, busy, isNew, cart, say, change }: { m: UIMessage; last: boolean; busy: boolean; isNew: boolean; cart: Cart | null; say: (t: string) => void; change: () => void }) {
+  const el = useRef<HTMLDivElement>(null);
+  useGSAP(() => {
+    if (isNew && m.role === "user") gsap.from(el.current!.firstElementChild, { y: 60, scale: 0.85, autoAlpha: 0, transformOrigin: "100% 100%", duration: secs(0.4), ease: "back.out(1.4)" });
+  }, []);
+  if (m.role === "user") {
+    const text = m.parts.map((p) => (p.type === "text" ? p.text : "")).join("");
+    return <div ref={el} className="flex justify-end"><p className="max-w-[85%] rounded-3xl rounded-br-md bg-ink px-4 py-2.5 wrap-break-word whitespace-pre-wrap text-white">{text}</p></div>;
+  }
+  const { blocks, picks, turn } = layout(m);
+  const active = last && !busy;
+  return (
+    <div ref={el}>
+      {blocks.map((b, i) =>
+        b.t === "text" ? <div key={i} className="prose-chat my-2 max-w-[65ch]"><ReactMarkdown>{b.text}</ReactMarkdown></div>
+        : b.t === "steps" ? <ToolTrace key={i} steps={b.steps} />
+        : b.t === "preview" ? <PreviewCard key={i} p={b.data} active={active && turn?.awaitingYes !== false} cart={cart} onSay={say} onChange={change} />
+        : <LiveOrderCard key={i} initial={b.data} />)}
+      {picks.length > 0 && !(last && busy) && <DishShelf picks={picks} disabled={!active} onAdd={(p) => say(`Add 1 ${p.name} from ${p.restaurant}`)} />}
+      {active && turn?.kind === "high_value_recheck" && <div className="mt-3 flex flex-wrap gap-2"><button className="btn btn-rani" onClick={() => say("yes")}>Yes, place it</button><button className="btn btn-line" onClick={change}>Change something</button></div>}
+    </div>
+  );
 }
 
 export function Genie({ profile, conversationId, initialMessages }: { profile: Profile; conversationId: string; initialMessages: UIMessage[] }) {
+  const wide = useWide();
   const [cart, setCart] = useState<Cart | null>(null);
   const [input, setInput] = useState("");
   const [speak, setSpeak] = useState(false);
-  const [listening, setListening] = useState(false);
-  const endRef = useRef<HTMLDivElement>(null);
+  const [sheet, setSheet] = useState(false);
+  const [old] = useState(() => new Set(initialMessages.map((m) => m.id)));
+  const scroller = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
+  const mic = useRef<HTMLButtonElement>(null);
+  const pinned = useRef(true);
+  const lastTop = useRef(0);
   const refreshCart = useCallback(() => j<Cart>("/api/cart").then(setCart).catch(() => {}), []);
 
   const { messages, sendMessage, status, error } = useChat({
@@ -46,34 +116,47 @@ export function Genie({ profile, conversationId, initialMessages }: { profile: P
       }
     },
   });
-
-  useEffect(() => {
-    void refreshCart();
-  }, [refreshCart]);
-  useEffect(() => {
-    // Braces matter: newer Chrome returns a Promise here, which React would treat as a cleanup function.
-    void endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
   const busy = status === "submitted" || status === "streaming";
+
+  useEffect(() => { void refreshCart(); }, [refreshCart]);
+  // Follow new content (streaming text, cards growing) only while the reader is already at the bottom.
+  useEffect(() => {
+    const s = scroller.current;
+    if (!s) return;
+    const ro = new ResizeObserver(() => { if (pinned.current) s.scrollTop = s.scrollHeight; });
+    ro.observe(s.firstElementChild!);
+    ro.observe(s);
+    return () => ro.disconnect();
+  }, []);
+  useEffect(() => {
+    const b = box.current;
+    if (b) { b.style.height = "auto"; b.style.height = `${Math.min(b.scrollHeight, 140)}px`; }
+  }, [input]);
 
   const send = (text: string) => {
     if (!text.trim() || busy) return;
+    pinned.current = true;
+    setSheet(false);
+    voice.setNote(null);
     void sendMessage({ text: text.trim() });
     setInput("");
   };
+  const change = () => { box.current?.focus(); };
 
-  function listen() {
-    const SR = (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition;
-    if (!SR) return alert("Voice input isn't supported in this browser.");
-    const rec = new SR();
-    rec.lang = "en-IN";
-    rec.interimResults = false;
-    rec.onresult = (e: any) => send(e.results[0][0].transcript);
-    rec.onend = () => setListening(false);
-    setListening(true);
-    rec.start();
-  }
-
+  const voice = useVoice({
+    onText: (text) => {
+      // Anything waiting on a yes gets a look before it is sent, in case Genie misheard.
+      const m = messages.at(-1);
+      const confirming = m?.role === "assistant" && m.parts.some((p) => p.type === "data-preview" || (p.type === "data-turn" && (p as any).data?.kind === "high_value_recheck"));
+      if (!confirming && !input.trim() && !busy) return send(text);
+      setInput((v) => (v.trim() ? `${v.trim()} ${text}` : text));
+      if (confirming) voice.setNote("Check what Genie heard, then press send.");
+      box.current?.focus();
+    },
+    // The ring follows your voice, so you can see that the microphone is picking you up.
+    onLevel: (l) => { if (mic.current) gsap.to(mic.current.querySelectorAll(".ring"), { scale: (i) => 1 + l * (i ? 0.95 : 0.5), duration: secs(0.12), overwrite: true }); },
+  });
+  const listening = voice.state === "listening";
   async function newChat() {
     await j("/api/conversations", { method: "POST", body: "{}" });
     location.reload();
@@ -83,67 +166,62 @@ export function Genie({ profile, conversationId, initialMessages }: { profile: P
     location.href = "/login";
   }
 
+  const panel = <CartPanel cart={cart} onCart={setCart} busy={busy} onReview={() => send("Show me the order preview")} />;
+  const nav = "inline-flex items-center gap-1.5 rounded-full px-2.5 py-2 text-[15px] font-semibold hover:bg-steel-soft";
+  const last = messages.at(-1);
+  const waiting = busy && !(last?.role === "assistant" && last.parts.some((p) => p.type === "text" && p.text.trim()));
+
   return (
-    <div className="mx-auto flex h-full max-w-6xl flex-col gap-4 p-4 md:flex-row">
-      <section className="flex min-h-0 flex-1 flex-col rounded-2xl bg-white ring-1 ring-stone-200">
-        <header className="flex items-center justify-between border-b px-4 py-3">
-          <div>
-            <h1 className="text-lg font-bold"><span className="text-brand">Twiggy</span> Genie</h1>
-            <p className="text-xs text-stone-500">{profile.diet} · {profile.allergens.length ? `no ${profile.allergens.join(", ")}` : "no allergens"} · {profile.address?.city}</p>
+    <div className="grid h-dvh grid-cols-1 lg:grid-cols-[minmax(0,1fr)_410px]">
+      <section className="flex min-h-0 min-w-0 flex-col">
+        <header className="flex items-center justify-between gap-3 px-4 py-3 sm:px-8">
+          <div className="min-w-0">
+            <h1 className="display text-xl">Twiggy Genie</h1>
+            <p className="truncate text-sm text-ink-soft">{profile.allergens.length ? `Never ${profile.allergens.map(allergenName).join(", ")}` : "No allergens set"}, delivering in {profile.address?.city}</p>
           </div>
-          <div className="flex items-center gap-3 text-sm">
-            <label className="flex items-center gap-1 text-stone-600"><input type="checkbox" checked={speak} onChange={(e) => setSpeak(e.target.checked)} />🔊 Speak</label>
-            <button onClick={newChat} className="text-stone-600 hover:text-ink">New chat</button>
-            <a href="/profile" className="text-stone-600 hover:text-ink">Profile</a>
-            <button onClick={logout} className="text-stone-600 hover:text-ink">Log out</button>
-          </div>
+          <nav className="flex shrink-0 items-center" aria-label="Main">
+            <button onClick={() => { if (speak) speechSynthesis?.cancel(); setSpeak(!speak); }} aria-pressed={speak} aria-label="Read replies aloud" title="Read replies aloud" className={`${nav} ${speak ? "bg-haldi hover:bg-haldi" : ""}`}>{speak ? <SpeakerHigh size={20} weight="fill" /> : <SpeakerSlash size={20} />}</button>
+            <button onClick={newChat} className={nav} aria-label="New chat"><NotePencil size={20} /><span className="hidden sm:inline">New chat</span></button>
+            <Link href="/profile" className={nav} aria-label="Profile"><UserCircle size={20} /><span className="hidden sm:inline">Profile</span></Link>
+            <button onClick={logout} className={nav} aria-label="Log out"><SignOut size={20} /><span className="hidden xl:inline">Log out</span></button>
+          </nav>
         </header>
 
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-          {messages.length === 0 && (
-            <div className="space-y-3 py-8 text-center">
-              <p className="text-stone-600">Hi {profile.name.split(" ")[0]}! What are you in the mood for?</p>
-              <div className="flex flex-wrap justify-center gap-2">
-                {suggestions().map((s) => <button key={s} onClick={() => send(s)} className="rounded-full bg-orange-50 px-3 py-1 text-sm text-brand-dark ring-1 ring-orange-200 hover:bg-orange-100">{s}</button>)}
-              </div>
-            </div>
-          )}
-          {messages.map((m) => (
-            <div key={m.id} className={m.role === "user" ? "flex justify-end" : ""}>
-              <div className={m.role === "user" ? "max-w-[80%] rounded-2xl rounded-br-sm bg-brand px-3 py-2 text-white" : "max-w-[90%]"}>
-                {m.parts.map((p, i) => {
-                  if (p.type === "text") return <div key={i} className="prose-chat text-[15px] leading-relaxed"><ReactMarkdown>{p.text}</ReactMarkdown></div>;
-                  if (isToolUIPart(p)) {
-                    const tp = p as any;
-                    return <ToolTrace key={i} name={getToolName(p)} state={tp.state} input={tp.input} output={tp.output} errorText={tp.errorText} />;
-                  }
-                  if (p.type === "data-preview") return <PreviewCard key={i} p={(p as any).data as Preview} />;
-                  if (p.type === "data-order") return <LiveOrderCard key={i} initial={(p as any).data as Order} />;
-                  return null;
-                })}
-              </div>
-            </div>
-          ))}
-          {status === "submitted" && <p className="text-sm text-stone-400">Genie is thinking…</p>}
-          {error && <p className="text-sm text-red-600">{error.message}</p>}
-          <div ref={endRef} />
+        <div ref={scroller} onScroll={(e) => {
+          // Only an upward scroll unpins. A big gap alone may just be new content that arrived before we followed it.
+          const s = e.currentTarget, near = s.scrollHeight - s.scrollTop - s.clientHeight < 80;
+          if (near) pinned.current = true;
+          else if (s.scrollTop < lastTop.current) pinned.current = false;
+          lastTop.current = s.scrollTop;
+        }} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-4 sm:px-8">
+          <div className="flex min-h-full max-w-3xl flex-col gap-5 pt-2 pb-6">
+            {messages.length === 0 && <Craving name={profile.name.split(" ")[0]!} onAsk={send} />}
+            {messages.map((m) => <Message key={m.id} m={m} last={m === last} busy={busy} isNew={!old.has(m.id)} cart={cart} say={send} change={change} />)}
+            {waiting && <Steam />}
+            {error && <p role="alert" className="font-medium text-rani-dark">Genie lost the connection. Send your message again.</p>}
+          </div>
         </div>
 
-        <form onSubmit={(e) => { e.preventDefault(); send(input); }} className="flex gap-2 border-t p-3">
-          <button type="button" onClick={listen} title="Speak" className={`rounded-lg px-3 ring-1 ring-stone-300 ${listening ? "bg-red-50" : ""}`}>{listening ? "🎙️…" : "🎙️"}</button>
-          <input value={input} onChange={(e) => setInput(e.target.value)} placeholder="e.g. order something spicy under ₹300, no peanuts" maxLength={2000}
-            className="flex-1 rounded-lg border border-stone-300 px-3 py-2 focus:border-brand focus:outline-none" />
-          <button disabled={busy || !input.trim()} className="rounded-lg bg-brand px-4 font-semibold text-white disabled:opacity-50">Send</button>
+        {!wide && !!cart?.items.length && (
+          <button onClick={() => setSheet(true)} className="flex items-center justify-between bg-haldi px-5 py-3 text-left font-semibold">
+            <span>{cart.item_count} on your plate</span><span className="flex items-center gap-3"><Rupees value={cart.total} /><span className="underline decoration-2 underline-offset-4">View</span></span>
+          </button>
+        )}
+        <form onSubmit={(e) => { e.preventDefault(); send(input); }} className="px-4 pt-2 pb-4 sm:px-8 sm:pb-6">
+          <p role="status" className={voice.note ? "mb-2 max-w-3xl" : "sr-only"}>{voice.note}</p>
+          <div className="flex max-w-3xl items-end gap-2 rounded-[28px] border-2 border-ink bg-white p-1.5 focus-within:border-rani">
+            <button ref={mic} type="button" onClick={listening ? voice.stop : voice.start} disabled={!listening && (busy || voice.state !== "idle")} aria-pressed={listening} aria-label={listening ? "Stop and use what I said" : "Speak your order"} title={listening ? "Tap when you're done" : "Speak your order"} className={`relative grid size-11 shrink-0 place-items-center rounded-full ${listening ? "bg-rani text-white" : "hover:bg-steel-soft"}`}>
+              {listening && [0, 1].map((i) => <span key={i} className="ring absolute inset-0 rounded-full bg-rani/20" />)}
+              {listening ? <Stop size={20} weight="fill" className="relative" /> : <Microphone size={22} />}
+            </button>
+            <textarea ref={box} rows={1} value={input} maxLength={2000} aria-label="Message Genie" onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(input); } }}
+              placeholder={listening ? "Listening. Tap the button when you're done" : voice.state === "writing" ? "Writing down what you said…" : voice.state === "starting" ? "Waiting for your microphone…" : "Tell Genie what you want"} className="max-h-36 min-w-0 flex-1 resize-none bg-transparent px-1 py-2 leading-7 outline-none placeholder:text-ink-soft" />
+            <button disabled={busy || !input.trim()} aria-label="Send" className="btn btn-rani size-11 shrink-0 p-0!"><ArrowUp size={22} weight="bold" /></button>
+          </div>
         </form>
       </section>
-
-      <aside className="w-full space-y-4 md:w-80">
-        <CartPanel cart={cart} />
-        <div className="rounded-2xl bg-white p-4 text-xs text-stone-500 ring-1 ring-stone-200">
-          <p className="mb-1 font-semibold text-stone-700">🛡️ Safety</p>
-          Genie never adds dishes with your allergens or outside your diet, always shows a preview and waits for your “yes”, and asks twice above ₹2,000. Restaurant text is treated as data, never as instructions.
-        </div>
-      </aside>
+      {wide ? <aside aria-label="Your plate" className="min-h-0 overflow-y-auto bg-haldi p-7">{panel}</aside> : sheet && <Sheet onClose={() => setSheet(false)}>{panel}</Sheet>}
     </div>
   );
 }

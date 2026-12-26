@@ -1,86 +1,149 @@
 "use client";
-import { useEffect, useState } from "react";
-import type { Cart, Order, Preview } from "@/lib/types";
+import { HouseLine, MapPin, Moped, Storefront, Timer, WarningCircle } from "@phosphor-icons/react";
+import { useEffect, useRef, useState } from "react";
+import { gsap, reducedMotion, secs, useGSAP } from "@/lib/gsap";
+import { j, type Cart, type Order, type Preview } from "@/lib/types";
+import { DishIcon } from "./DishArt";
+import { VegMark } from "./VegMark";
 
-const vegDot = (t: string) => (
-  <span title={t} className={`inline-block h-2.5 w-2.5 shrink-0 rounded-sm border ${t === "veg" ? "border-green-600 bg-green-500" : t === "egg" ? "border-amber-600 bg-amber-400" : "border-red-700 bg-red-600"}`} />
-);
-const chilli = (n: number) => "🌶".repeat(Math.max(0, Math.min(5, n)));
+const sig = (items: { dish_id: string; quantity: number }[]) => items.map((i) => `${i.dish_id}:${i.quantity}`).sort().join();
+const inr = (n: number) => `₹${n.toLocaleString("en-IN")}`;
 
-export function CartPanel({ cart }: { cart: Cart | null }) {
+/** The bill. Its buttons say the same words a person would type, so the server-side confirmation rules still apply. */
+export function PreviewCard({ p, active, cart, onSay, onChange }: { p: Preview; active: boolean; cart: Cart | null; onSay: (t: string) => void; onChange: () => void }) {
+  const el = useRef<HTMLDivElement>(null);
+  const [expired, setExpired] = useState(() => Date.parse(p.expires_at) <= Date.now());
+  useEffect(() => {
+    const ms = Date.parse(p.expires_at) - Date.now();
+    setExpired(ms <= 0);
+    if (ms <= 0) return;
+    const t = setTimeout(() => setExpired(true), ms);
+    return () => clearTimeout(t);
+  }, [p.expires_at]);
+  useGSAP(() => {
+    if (active) gsap.from(el.current, { clipPath: "inset(0 0 100% 0)", y: -10, duration: secs(0.55), ease: "power2.out", clearProps: "clipPath,transform" });
+  }, []);
+  const stale = active && (expired || (cart !== null && sig(cart.items) !== sig(p.items)));
   return (
-    <div className="rounded-2xl bg-white p-4 ring-1 ring-stone-200">
-      <h2 className="mb-2 font-semibold">🛒 Your cart</h2>
-      {!cart?.items.length ? (
-        <p className="text-sm text-stone-500">Empty. Ask Genie for something tasty.</p>
-      ) : (
-        <div className="space-y-2 text-sm">
-          <p className="font-medium">{cart.restaurant?.name}{cart.restaurant && !cart.restaurant.is_open && <span className="ml-2 text-red-600">closed</span>}</p>
-          <ul className="space-y-1">
-            {cart.items.map((i) => (
-              <li key={i.dish_id} className="flex items-center gap-2">
-                {vegDot(i.veg_type)}
-                <span className="flex-1">{i.quantity} × {i.name} <span className="text-xs">{chilli(i.spice_level)}</span></span>
-                <span>₹{i.line_total}</span>
-              </li>
-            ))}
-          </ul>
-          <div className="border-t pt-2">
-            {cart.delivery_fee > 0 && <p className="flex justify-between text-stone-500"><span>Delivery</span><span>₹{cart.delivery_fee}</span></p>}
-            <p className="flex justify-between font-semibold"><span>Total</span><span>₹{cart.total}</span></p>
-            {cart.eta_min && <p className="text-stone-500">Arrives in ~{cart.eta_min} min</p>}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-export function PreviewCard({ p }: { p: Preview }) {
-  return (
-    <div className="my-2 rounded-xl border border-brand/40 bg-orange-50/60 p-3 text-sm">
-      <p className="font-semibold">Order preview · {p.restaurant.name}</p>
-      <ul className="my-1">
-        {p.items.map((i) => <li key={i.dish_id} className="flex gap-2">{vegDot(i.veg_type)}<span className="flex-1">{i.quantity} × {i.name}</span><span>₹{i.line_total}</span></li>)}
+    <div ref={el} className="bill my-3 max-w-md bg-haldi-soft px-5 pt-5">
+      <p className="display text-xl">{p.restaurant.name}</p>
+      <ul className="my-3 space-y-1.5">
+        {p.items.map((i) => <li key={i.dish_id} className="flex gap-2"><VegMark type={i.veg_type} /><span className="flex-1">{i.quantity} × {i.name}</span><span className="num">{inr(i.line_total)}</span></li>)}
+        {p.delivery_fee > 0 && <li className="flex justify-between pl-5.5"><span>Delivery</span><span className="num">{inr(p.delivery_fee)}</span></li>}
       </ul>
-      <p className="font-semibold">Total ₹{p.total} · ETA ~{p.eta_min} min</p>
-      <p className="text-stone-600">Deliver to {p.deliver_to.line}, {p.deliver_to.city}</p>
-      {p.requires_high_value_ack && <p className="mt-1 font-medium text-amber-700">Above ₹2,000: you'll be asked to confirm twice.</p>}
-      {p.over_budget && <p className="text-amber-700">Over your default budget.</p>}
+      <div className="flex items-end justify-between border-t-2 border-dashed border-ink/25 pt-3"><span className="font-semibold">Total</span><span className="display num text-3xl">{inr(p.total)}</span></div>
+      <p className="mt-3 flex items-start gap-2"><Timer weight="bold" className="mt-1 shrink-0" />About {p.eta_min} min</p>
+      <p className="flex items-start gap-2"><MapPin weight="bold" className="mt-1 shrink-0" />{p.deliver_to.line}, {p.deliver_to.city}</p>
+      {(p.requires_high_value_ack || p.over_budget) && (
+        <p className="mt-2 flex items-start gap-2 font-semibold text-rani-dark"><WarningCircle weight="fill" className="mt-1 shrink-0" />{p.requires_high_value_ack ? "Over ₹2,000, so Genie will ask you to confirm twice." : "This is over your usual budget."}</p>
+      )}
+      {active && (stale ? (
+        <div className="mt-4"><p className="mb-2">{expired ? "This bill has expired." : "Your plate changed after this bill."}</p><button className="btn btn-rani" onClick={() => onSay("Show me the order preview")}>Get a new bill</button></div>
+      ) : (
+        <div className="mt-4 flex flex-wrap gap-2"><button className="btn btn-rani" onClick={() => onSay("yes")}>Place order</button><button className="btn btn-line" onClick={onChange}>Change something</button></div>
+      ))}
     </div>
   );
 }
 
 const STEPS = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"];
+const HEAD: Record<string, string> = { PLACED: "Order placed", ACCEPTED: "The kitchen has your order", PREPARING: "Cooking now", OUT_FOR_DELIVERY: "On its way", DELIVERED: "Delivered. Enjoy!", CANCELLED: "Order cancelled" };
+const ROUTE = "M34 74C90 74 86 28 150 28S214 78 276 78 330 40 386 40";
+const done = (s: string) => s === "DELIVERED" || s === "CANCELLED";
+const along = (o: Order) => (o.status === "OUT_FOR_DELIVERY" ? 0.4 + 0.5 * (1 - Math.min(1, o.eta_remaining_min / Math.max(1, o.eta_min))) : [0, 0.05, 0.12, 0.4, 1][STEPS.indexOf(o.status)] ?? 0);
 
-/** Order card that subscribes to live status updates over SSE (G3). */
+/** Order card that follows live status over SSE (G3). The scooter's position on the route is the progress bar. */
 export function LiveOrderCard({ initial }: { initial: Order }) {
   const [o, setO] = useState(initial);
-  useEffect(() => {
-    if (["DELIVERED", "CANCELLED"].includes(initial.status)) return;
-    const es = new EventSource(`/api/orders/${initial.order_id}/events`);
-    es.addEventListener("order", (e) => {
-      const v = JSON.parse((e as MessageEvent).data) as Order;
-      if (v.order_id === initial.order_id) setO(v);
-      if (["DELIVERED", "CANCELLED"].includes(v.status)) es.close();
-    });
-    return () => es.close();
-  }, [initial.order_id, initial.status]);
+  const [ask, setAsk] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const at = useRef<number | null>(null);
 
-  const idx = STEPS.indexOf(o.status);
+  useEffect(() => {
+    let es: EventSource | null = null, gone = false;
+    // Saved messages hold the status at order time. Fetch the current one first, so finished orders don't each hold a stream open.
+    j<Order>(`/api/orders/${initial.order_id}`).catch(() => initial).then((now) => {
+      if (gone) return;
+      setO(now);
+      if (done(now.status)) return;
+      es = new EventSource(`/api/orders/${initial.order_id}/events`);
+      es.addEventListener("order", (e) => {
+        const v = JSON.parse((e as MessageEvent).data) as Order;
+        if (v.order_id === initial.order_id) setO(v);
+        if (done(v.status)) es?.close();
+      });
+    });
+    return () => { gone = true; es?.close(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initial.order_id]);
+
+  const to = along(o);
+  useGSAP(() => {
+    if (o.status === "CANCELLED") return;
+    const from = at.current ?? 0;
+    at.current = to;
+    const dur = secs(1.6);
+    gsap.fromTo(".trail", { strokeDashoffset: 1 - from }, { strokeDashoffset: 1 - to, duration: dur, ease: "power2.inOut", overwrite: true });
+    gsap.fromTo(".scooter", { motionPath: { path: ".route", align: ".route", alignOrigin: [0.5, 0.85], start: from, end: from } }, { motionPath: { path: ".route", align: ".route", alignOrigin: [0.5, 0.85], start: from, end: to }, duration: dur, ease: "power2.inOut", overwrite: true });
+  }, { dependencies: [o.status, to], scope: root });
+  useGSAP(() => {
+    if (o.status === "OUT_FOR_DELIVERY" && !reducedMotion()) gsap.to(".bump", { y: -2.5, duration: 0.18, repeat: -1, yoyo: true, ease: "sine.inOut" });
+  }, { dependencies: [o.status], scope: root, revertOnUpdate: true });
+
+  async function cancel() {
+    if (!ask) return setAsk(true);
+    try {
+      setO(await j<Order>(`/api/orders/${o.order_id}/cancel`, { method: "POST", body: "{}" }));
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+    setAsk(false);
+  }
+
+  const off = o.status === "CANCELLED";
   return (
-    <div className="my-2 rounded-xl border border-green-300 bg-green-50/60 p-3 text-sm">
-      <p className="font-semibold">Order {o.order_id} · {o.restaurant.name} · ₹{o.total}</p>
-      {o.status === "CANCELLED" ? (
-        <p className="text-red-600">Cancelled</p>
-      ) : (
-        <>
-          <div className="my-2 flex gap-1">
-            {STEPS.map((s, i) => <div key={s} className={`h-1.5 flex-1 rounded ${i <= idx ? "bg-green-500" : "bg-stone-200"}`} />)}
-          </div>
-          <p>{o.status.replaceAll("_", " ").toLowerCase()} {o.status !== "DELIVERED" && `· ~${o.eta_remaining_min} min to go`}</p>
-        </>
+    <div ref={root} className={`my-3 max-w-md rounded-2xl p-5 ${off ? "bg-steel-soft" : "bg-dhania-soft"}`}>
+      <div className="flex items-start justify-between gap-3" aria-live="polite">
+        <div><p className="display text-xl">{HEAD[o.status] ?? o.status}</p><p>{o.restaurant.name}, {inr(o.total)}</p></div>
+        {!done(o.status) && <p className="text-right leading-none"><span className="display num text-3xl">{o.eta_remaining_min}</span><span className="block text-sm">min left</span></p>}
+      </div>
+      {!off && (
+        <svg viewBox="0 0 420 104" className="my-2 w-full" role="img" aria-label={`Step ${STEPS.indexOf(o.status) + 1} of ${STEPS.length}: ${HEAD[o.status]}`}>
+          <path d={ROUTE} fill="none" stroke="#fff" strokeWidth={12} strokeLinecap="round" />
+          <path className="route trail" d={ROUTE} pathLength={1} fill="none" stroke="#1f7a4d" strokeWidth={12} strokeLinecap="round" strokeDasharray={1} strokeDashoffset={1} />
+          <Storefront x={8} y={76} size={26} weight="fill" color="#2b1033" /><HouseLine x={388} y={50} size={28} weight="fill" color="#2b1033" />
+          <g className="scooter"><g className="bump"><circle r={19} cx={18} cy={18} fill="#d81b60" /><Moped x={5} y={5} size={26} weight="fill" color="#fff" /></g></g>
+        </svg>
       )}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+        <span>Order {o.order_id}</span>
+        {o.can_cancel && !off && <button onClick={cancel} onBlur={() => setAsk(false)} className={`btn px-3 py-1.5 ${ask ? "btn-rani" : "btn-line"}`}>{ask ? "Yes, cancel it" : "Cancel order"}</button>}
+      </div>
+      {err && <p role="alert" className="mt-2 font-medium text-rani-dark">{err}</p>}
     </div>
+  );
+}
+
+export type Pick = { id: string; name: string; veg: string; price: number; eta_min: number; restaurant: string };
+
+/** Dishes Genie found, as things you can pick up instead of a list to read. */
+export function DishShelf({ picks, disabled, onAdd }: { picks: Pick[]; disabled: boolean; onAdd: (p: Pick) => void }) {
+  const row = useRef<HTMLUListElement>(null);
+  useGSAP(() => {
+    if (!disabled) gsap.from(row.current!.querySelectorAll(".dish"), { y: -24, scale: 0.8, autoAlpha: 0, duration: secs(0.45), stagger: secs(0.05), ease: "power3.out" });
+  }, []);
+  return (
+    <ul ref={row} className="shelf my-3 flex snap-x gap-3 overflow-x-auto pb-3" aria-label="Dishes Genie found" tabIndex={0}>
+      {picks.map((p) => (
+        <li key={p.id} className="flex w-44 shrink-0 snap-start flex-col rounded-2xl bg-steel-soft p-3">
+          <DishIcon name={p.name} className="dish mx-auto size-24" />
+          <p className="mt-2 flex items-start gap-1.5 leading-tight font-semibold"><VegMark type={p.veg} />{p.name}</p>
+          <p className="mt-1 mb-3 text-sm leading-snug text-ink-soft">{p.restaurant}, {p.eta_min} min</p>
+          <div className="mt-auto flex items-center justify-between"><span className="num text-lg font-bold">{inr(p.price)}</span>
+            <button disabled={disabled} onClick={() => onAdd(p)} aria-label={`Add ${p.name} from ${p.restaurant}`} className="btn btn-rani px-3.5 py-1 text-sm">Add</button></div>
+        </li>
+      ))}
+    </ul>
   );
 }

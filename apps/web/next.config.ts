@@ -10,6 +10,7 @@ const config: NextConfig = {
   transpilePackages: ["@twiggy/agent", "@twiggy/contracts"],
   outputFileTracingRoot: fileURLToPath(new URL("../..", import.meta.url)),
   poweredByHeader: false,
+  experimental: { optimizePackageImports: ["@phosphor-icons/react"] },
   async headers() {
     return [
       {

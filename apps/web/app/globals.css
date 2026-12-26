@@ -1,16 +1,65 @@
 @import "tailwindcss";
 
 @theme {
-  --color-brand: #fc6b2d;
-  --color-brand-dark: #e2551a;
-  --color-ink: #1f2430;
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --color-haldi: #ffc21a;
+  --color-haldi-soft: #fff1c4;
+  --color-ink: #2b1033;
+  --color-ink-soft: #6a5570;
+  --color-rani: #d81b60;
+  --color-rani-dark: #b0134c;
+  --color-dhania: #1f7a4d;
+  --color-dhania-soft: #e1f2e8;
+  --color-steel: #d5dce0;
+  --color-steel-soft: #f1f4f5;
+  --font-sans: "Anek Latin Variable", ui-sans-serif, system-ui, sans-serif;
 }
 
+@layer base {
 html, body { height: 100%; }
-body { @apply bg-stone-50 text-ink antialiased; }
+body { @apply bg-white font-sans text-ink antialiased; font-size: 17px; line-height: 1.5; }
+button, a, input, textarea, select { touch-action: manipulation; }
+button:not(:disabled), select { cursor: pointer; }
+:focus-visible { outline: 3px solid var(--color-ink); outline-offset: 2px; }
+}
+::selection { background: var(--color-haldi); color: var(--color-ink); }
 
-.prose-chat p { margin: 0.25rem 0; }
-.prose-chat ul { list-style: disc; padding-left: 1.25rem; margin: 0.25rem 0; }
-.prose-chat ol { list-style: decimal; padding-left: 1.25rem; margin: 0.25rem 0; }
-.prose-chat strong { font-weight: 600; }
+/* Wide, heavy setting of the one family: used for headlines, totals and the craving sentence. */
+.display { font-stretch: 125%; font-weight: 750; letter-spacing: -0.025em; line-height: 1.08; text-wrap: balance; }
+.num { font-variant-numeric: tabular-nums; }
+
+.field { @apply w-full rounded-lg border-2 border-steel bg-white px-3.5 py-2.5 text-ink transition-colors; }
+.field { min-height: 3.125rem; }
+select.field { appearance: none; padding-right: 2.25rem; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.500 6 6.500 11 1.500' fill='none' stroke='%232b1033' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E") no-repeat right 0.9rem center / 0.75rem; }
+.field:hover { border-color: #b3bfc6; }
+.field:focus { outline: none; border-color: var(--color-ink); }
+.field::placeholder { color: #85758a; }
+
+.btn { @apply inline-flex items-center justify-center gap-2 rounded-full px-5 py-2.5 font-semibold transition-colors; }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn:active:not(:disabled) { transform: scale(0.97); }
+.btn-rani { @apply bg-rani text-white; }
+.btn-rani:hover:not(:disabled) { @apply bg-rani-dark; }
+.btn-line { @apply border-2 border-ink/20 text-ink; }
+.btn-line:hover:not(:disabled) { @apply border-ink; }
+
+/* Torn-off kitchen bill */
+.bill { --z: 9px; padding-bottom: calc(var(--z) + 1.25rem);
+  -webkit-mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) 50% 100% / calc(var(--z) * 2) 51% repeat-x, linear-gradient(#000 0 0) top / 100% calc(100% - var(--z)) no-repeat;
+  mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) 50% 100% / calc(var(--z) * 2) 51% repeat-x, linear-gradient(#000 0 0) top / 100% calc(100% - var(--z)) no-repeat; }
+
+.range { appearance: none; width: 100%; height: 8px; border-radius: 99px; background: linear-gradient(to right, var(--color-ink) var(--fill, 50%), var(--color-steel) var(--fill, 50%)); }
+.range::-webkit-slider-thumb { appearance: none; width: 28px; height: 28px; border-radius: 50%; background: var(--color-rani); border: 4px solid #fff; box-shadow: 0 0 0 2px var(--color-rani); }
+.range::-moz-range-thumb { width: 20px; height: 20px; border-radius: 50%; background: var(--color-rani); border: 4px solid #fff; box-shadow: 0 0 0 2px var(--color-rani); }
+
+.shelf { scrollbar-width: thin; scrollbar-color: var(--color-steel) transparent; }
+
+.prose-chat > * + * { margin-top: 0.6rem; }
+.prose-chat ul { list-style: disc; padding-left: 1.25rem; }
+.prose-chat ol { list-style: decimal; padding-left: 1.25rem; }
+.prose-chat li::marker { color: var(--color-rani); }
+.prose-chat strong { font-weight: 700; }
+
+dialog.sheet { margin: auto 0 0; width: 100%; max-width: 100%; max-height: 92dvh; background: transparent; }
+dialog.sheet::backdrop { background: rgb(43 16 51 / 0.55); }
+
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition-duration: 0.01ms !important; scroll-behavior: auto !important; } }

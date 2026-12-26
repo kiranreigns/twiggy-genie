@@ -1,80 +1,96 @@
 "use client";
+import { WarningCircle } from "@phosphor-icons/react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { gsap, secs, useGSAP } from "@/lib/gsap";
 import { j } from "@/lib/types";
+import { allergenName, CITIES, FoodProfileFields, samplePlate, type Taste } from "./FoodProfile";
+import { TableShell } from "./TableShell";
+import type { Bowl } from "./Thali";
 
-const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
-const DIETS = [["veg", "Vegetarian"], ["eggetarian", "Eggetarian"], ["jain", "Jain"], ["nonveg", "Non-vegetarian"]];
-export const ALLERGENS = ["dairy", "gluten", "soy", "peanut", "tree_nut", "egg", "shellfish"];
+const REQUEST = "Something spicy under ₹400, no peanuts";
+const ANSWER: Bowl[] = [
+  { id: "a1", name: "Mysore Masala Dosa" }, { id: "a2", name: "Kadai Paneer" }, { id: "a3", name: "Veg Dum Biryani" },
+  { id: "a4", name: "Aloo Paratha" }, { id: "a5", name: "Veg Manchurian" },
+];
+
+/** Plays once on the login page: the request types itself, then the plate fills. */
+function useDemo(run: boolean) {
+  const line = useRef<HTMLSpanElement>(null);
+  const [served, setServed] = useState(false);
+  useGSAP(() => {
+    if (!run || !line.current) return;
+    const el = line.current, n = { i: 0 };
+    gsap.to(n, {
+      i: REQUEST.length, duration: secs(1.5), delay: secs(0.3), ease: "none",
+      onUpdate: () => { el.textContent = REQUEST.slice(0, Math.round(n.i)); },
+      onComplete: () => { el.textContent = REQUEST; setServed(true); },
+    });
+  }, []);
+  return { line, served };
+}
 
 export function AuthForm({ mode }: { mode: "login" | "signup" }) {
   const router = useRouter();
+  const signup = mode === "signup";
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [allergens, setAllergens] = useState<string[]>([]);
+  const [taste, setTaste] = useState<Taste>({ diet: "veg", allergens: [], budget: 500 });
+  const form = useRef<HTMLFormElement>(null);
+  const { contextSafe } = useGSAP({ scope: form });
+  const nudge = contextSafe(() => gsap.fromTo(form.current, { x: 0 }, { keyframes: { x: [0, -9, 8, -5, 3, 0] }, duration: secs(0.4) }));
+  const demo = useDemo(!signup);
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setErr(null);
     setBusy(true);
     const f = new FormData(e.currentTarget);
-    const body =
-      mode === "login"
-        ? { email: f.get("email"), password: f.get("password") }
-        : {
-            email: f.get("email"), password: f.get("password"), name: f.get("name"), city: f.get("city"), diet: f.get("diet"),
-            allergens, default_budget: Number(f.get("budget") || 500), address_line: f.get("address") || undefined,
-          };
+    const body = signup
+      ? { email: f.get("email"), password: f.get("password"), name: f.get("name"), city: f.get("city"), diet: taste.diet, allergens: taste.allergens, default_budget: taste.budget, address_line: f.get("address") || undefined }
+      : { email: f.get("email"), password: f.get("password") };
     try {
       await j(`/api/auth/${mode}`, { method: "POST", body: JSON.stringify(body) });
       router.push("/");
     } catch (e) {
       setErr((e as Error).message);
-    } finally {
       setBusy(false);
+      nudge();
     }
   }
 
-  const input = "w-full rounded-lg border border-stone-300 bg-white px-3 py-2 focus:border-brand focus:outline-none";
+  const bowls = signup ? samplePlate(taste) : demo.served ? ANSWER : [];
+  const note = signup
+    ? taste.allergens.length ? `Anything with ${taste.allergens.map(allergenName).join(", ")} is off your plate, in every order.` : "Your plate changes as you choose. Genie sticks to it in every order."
+    : "Genie finds it nearby, checks it against your diet and allergies, and only orders when you say yes.";
+
   return (
-    <main className="flex min-h-full items-center justify-center p-6">
-      <form onSubmit={onSubmit} className="w-full max-w-md space-y-4 rounded-2xl bg-white p-8 shadow-sm ring-1 ring-stone-200">
-        <div>
-          <h1 className="text-2xl font-bold"><span className="text-brand">Twiggy</span> Genie</h1>
-          <p className="text-sm text-stone-500">{mode === "login" ? "Log in to order with Genie." : "Create your account and food profile."}</p>
+    <TableShell bowls={bowls} title={signup ? "Set your plate once" : <span className="block min-h-[2.2em]"><span className="sr-only">{REQUEST}</span><span ref={demo.line} aria-hidden /></span>} note={note}>
+      <form ref={form} onSubmit={onSubmit} className="w-full max-w-md space-y-6">
+        <h2 className="display text-3xl">{signup ? "Create your account" : "Log in"}</h2>
+        <div className="space-y-4">
+          {signup && <label className="block font-semibold">Name<input name="name" required autoComplete="name" className="field mt-1.5 font-normal" /></label>}
+          <label className="block font-semibold">Email<input name="email" type="email" required autoComplete="email" className="field mt-1.5 font-normal" /></label>
+          <label className="block font-semibold">Password<input name="password" type="password" required minLength={8} autoComplete={signup ? "new-password" : "current-password"} aria-describedby={signup ? "pw" : undefined} className="field mt-1.5 font-normal" />
+            {signup && <span id="pw" className="mt-1 block text-sm font-normal text-ink-soft">At least 8 characters</span>}</label>
         </div>
-        {mode === "signup" && <input name="name" required placeholder="Your name" className={input} />}
-        <input name="email" type="email" required placeholder="Email" autoComplete="email" className={input} />
-        <input name="password" type="password" required minLength={8} placeholder="Password (min 8 chars)" autoComplete={mode === "login" ? "current-password" : "new-password"} className={input} />
-        {mode === "signup" && (
+        {signup && (
           <>
-            <div className="grid grid-cols-2 gap-3">
-              <select name="city" className={input} defaultValue="Bengaluru">{CITIES.map((c) => <option key={c}>{c}</option>)}</select>
-              <select name="diet" className={input} defaultValue="veg">{DIETS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+            <FoodProfileFields value={taste} onChange={setTaste} />
+            <div className="grid gap-4 sm:grid-cols-[1fr_10rem]">
+              <label className="block font-semibold">Delivery address<input name="address" placeholder="12 MG Road" autoComplete="street-address" className="field mt-1.5 font-normal" /></label>
+              <label className="block font-semibold">City<select name="city" className="field mt-1.5 font-normal" defaultValue="Bengaluru">{CITIES.map((c) => <option key={c}>{c}</option>)}</select></label>
             </div>
-            <input name="address" placeholder="Delivery address (e.g. 12 MG Road)" className={input} />
-            <input name="budget" type="number" min={50} max={50000} defaultValue={500} placeholder="Default budget ₹" className={input} />
-            <fieldset>
-              <legend className="mb-1 text-sm font-medium">Allergens</legend>
-              <div className="flex flex-wrap gap-2">
-                {ALLERGENS.map((a) => (
-                  <button type="button" key={a} onClick={() => setAllergens((s) => (s.includes(a) ? s.filter((x) => x !== a) : [...s, a]))}
-                    className={`rounded-full px-3 py-1 text-sm ring-1 ${allergens.includes(a) ? "bg-red-50 text-red-700 ring-red-300" : "ring-stone-300"}`}>
-                    {a.replace("_", " ")}
-                  </button>
-                ))}
-              </div>
-            </fieldset>
           </>
         )}
-        {err && <p className="text-sm text-red-600">{err}</p>}
-        <button disabled={busy} className="w-full rounded-lg bg-brand py-2 font-semibold text-white hover:bg-brand-dark disabled:opacity-60">
-          {busy ? "…" : mode === "login" ? "Log in" : "Create account"}
-        </button>
-        <p className="text-center text-sm text-stone-500">
-          {mode === "login" ? <>New here? <a className="text-brand" href="/signup">Sign up</a></> : <>Have an account? <a className="text-brand" href="/login">Log in</a></>}
+        {err && <p role="alert" className="flex items-start gap-2 font-medium text-rani-dark"><WarningCircle className="mt-1 shrink-0" weight="fill" />{err}</p>}
+        <button disabled={busy} className="btn btn-rani w-full py-3 text-lg">{busy ? (signup ? "Creating account…" : "Logging in…") : signup ? "Create account" : "Log in"}</button>
+        <p className="text-ink-soft">
+          {signup ? "Already have an account? " : "New to Twiggy? "}
+          <Link className="font-semibold text-ink underline decoration-2 underline-offset-4 hover:text-rani" href={signup ? "/login" : "/signup"}>{signup ? "Log in" : "Create an account"}</Link>
         </p>
       </form>
-    </main>
+    </TableShell>
   );
 }
