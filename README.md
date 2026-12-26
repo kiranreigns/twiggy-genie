@@ -244,7 +244,7 @@ Full transcripts: `evals/results/final-run-a.json` and `final-run-b.json`.
 | Variable | Default | Notes |
 |---|---|---|
 | `DATABASE_URL` | `postgres://twiggy:twiggy@localhost:5433/twiggy` | |
-| `JWT_SECRET` | none | Required. Must be a real secret in production. |
+| `JWT_SECRET` | none | Required. Generate one with `openssl rand -hex 32`. The server refuses to start in production with the example value. |
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | `gpt-4.1-mini` | Used by Genie and the evals |
 | `EVAL_TOKEN_ENABLED` | `true` | Turns `/api/eval/token` on or off |
 | `ENFORCE_OPEN_HOURS` | `false` | Also enforces `open_hours` in IST (`is_open:false` is always enforced) |

@@ -28,6 +28,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error(`Invalid environment: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
   }
   const c = parsed.data;
-  if (c.NODE_ENV === "production" && c.JWT_SECRET.startsWith("change-me")) throw new Error("Set a real JWT_SECRET in production");
+  if (c.NODE_ENV === "production" && /change-?me/i.test(c.JWT_SECRET)) {
+    throw new Error("JWT_SECRET is a published placeholder. Set a real one in production (openssl rand -hex 32)");
+  }
   return { ...c, corsOrigins: c.CORS_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean) };
 }
