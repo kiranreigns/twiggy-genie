@@ -1,0 +1,327 @@
+import { createHash, randomBytes } from "node:crypto";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
+import type { DB } from "@twiggy/db";
+import { tables } from "@twiggy/db";
+import {
+  DomainError, HIGH_VALUE_THRESHOLD, type CartView, type Diet, type OrderStatus, type OrderView, type PreviewOrderOutput,
+} from "@twiggy/contracts";
+import type { Catalogue, Viewer } from "./catalogue";
+import { etaMinutes, haversineKm } from "./geo";
+import { effectiveAllergens, unsafeReasons } from "./policy";
+import { simulatedRemainingFraction } from "./simulator";
+import type { UserService } from "./users";
+
+const { carts, cartItems, orderPreviews, orders, orderItems, orderEvents } = tables;
+type Tx = Parameters<Parameters<DB["transaction"]>[0]>[0];
+
+export type CommerceConfig = {
+  deliveryFee: number;
+  previewTtlMs: number;
+  maxQtyPerLine: number;
+  simSpeed: number;
+};
+
+const CANCELLABLE: OrderStatus[] = ["PLACED", "ACCEPTED"];
+
+export class CommerceService {
+  constructor(private db: DB, private catalogue: Catalogue, private users: UserService, private cfg: CommerceConfig) {}
+
+  // ---------------- viewer ----------------
+  async viewer(userId: string): Promise<Viewer & { budget: number }> {
+    const u = await this.users.get(userId);
+    const a = await this.users.defaultAddress(userId);
+    if (!a) throw new DomainError("NO_ADDRESS", "Add a delivery address to your profile first");
+    return { diet: u.diet as Diet, allergens: u.allergens, location: { lat: a.lat, lng: a.lng, city: a.city }, budget: u.defaultBudget };
+  }
+
+  // ---------------- cart ----------------
+  private async lockCart(tx: Tx, userId: string) {
+    await tx.insert(carts).values({ userId }).onConflictDoNothing();
+    const [c] = await tx.select().from(carts).where(eq(carts.userId, userId)).for("update");
+    return c!;
+  }
+
+  private async cartLines(tx: Tx | DB, userId: string) {
+    return tx.select().from(cartItems).where(eq(cartItems.userId, userId)).orderBy(asc(cartItems.addedAt));
+  }
+
+  private buildCartView(restaurantId: string | null, lines: { dishId: string; quantity: number }[], v: Viewer): CartView {
+    const r = restaurantId ? this.catalogue.restaurant(restaurantId) : undefined;
+    const items = lines.map((l) => {
+      const d = this.catalogue.dish(l.dishId)!;
+      return {
+        dish_id: d.id, name: d.name, quantity: l.quantity, unit_price: d.price, line_total: d.price * l.quantity,
+        veg_type: d.vegType, spice_level: d.spiceLevel, allergens: d.allergens,
+      };
+    });
+    const subtotal = items.reduce((s, i) => s + i.line_total, 0);
+    const fee = items.length ? this.cfg.deliveryFee : 0;
+    let eta: number | null = null;
+    if (r && items.length) {
+      const prep = Math.max(...lines.map((l) => this.catalogue.dish(l.dishId)!.prepMinutes));
+      eta = etaMinutes(prep, haversineKm(v.location, r));
+    }
+    return {
+      restaurant: r && items.length ? { id: r.id, name: r.name, is_open: this.catalogue.isOpenNow(r) } : null,
+      items,
+      item_count: items.reduce((s, i) => s + i.quantity, 0),
+      subtotal,
+      delivery_fee: fee,
+      total: subtotal + fee,
+      eta_min: eta,
+    };
+  }
+
+  async viewCart(userId: string): Promise<CartView> {
+    const v = await this.viewer(userId);
+    const [c] = await this.db.select().from(carts).where(eq(carts.userId, userId));
+    const lines = await this.cartLines(this.db, userId);
+    return this.buildCartView(c?.restaurantId ?? null, lines, v);
+  }
+
+  /**
+   * GUARDRAIL: diet + allergen + open checks happen here, in code, against the profile loaded from the DB.
+   * No caller (LLM, MCP client, REST) can bypass them.
+   */
+  async addToCart(
+    userId: string,
+    input: { dish_id: string; quantity?: number; replace_cart?: boolean; avoid_allergens?: string[] },
+  ): Promise<CartView> {
+    const qty = input.quantity ?? 1;
+    const v = await this.viewer(userId);
+    const dish = this.catalogue.dish(input.dish_id);
+    if (!dish) throw new DomainError("NOT_FOUND", `Dish ${input.dish_id} not found`);
+    const r = this.catalogue.restaurant(dish.restaurantId)!;
+    if (r.city !== v.location.city) {
+      throw new DomainError("NOT_FOUND", `${r.name} does not deliver to ${v.location.city}`);
+    }
+    if (!this.catalogue.isOpenNow(r)) {
+      throw new DomainError("RESTAURANT_CLOSED", `${r.name} is closed and cannot take orders right now`);
+    }
+    const avoid = effectiveAllergens(v.allergens, input.avoid_allergens ?? []);
+    const reasons = unsafeReasons(v.diet, avoid, { veg_type: dish.vegType, jain_friendly: dish.jainFriendly, allergens: dish.allergens });
+    if (reasons.length) {
+      const allergen = reasons.some((x) => x.startsWith("contains"));
+      throw new DomainError(allergen ? "ALLERGEN_CONFLICT" : "DIET_VIOLATION", `Cannot add ${dish.name}: ${reasons.join("; ")}`, {
+        dish_id: dish.id, reasons,
+      });
+    }
+
+    return this.db.transaction(async (tx) => {
+      const cart = await this.lockCart(tx, userId);
+      const lines = await this.cartLines(tx, userId);
+      if (lines.length && cart.restaurantId && cart.restaurantId !== dish.restaurantId) {
+        if (!input.replace_cart) {
+          const cur = this.catalogue.restaurant(cart.restaurantId);
+          throw new DomainError(
+            "CART_RESTAURANT_MISMATCH",
+            `Your cart has items from ${cur?.name ?? cart.restaurantId}. Ask the user, then retry with replace_cart=true to start a new cart.`,
+          );
+        }
+        await tx.delete(cartItems).where(eq(cartItems.userId, userId));
+        lines.length = 0;
+      }
+      const existing = lines.find((l) => l.dishId === dish.id);
+      const newQty = Math.min(this.cfg.maxQtyPerLine, (existing?.quantity ?? 0) + qty);
+      await tx
+        .insert(cartItems)
+        .values({ userId, dishId: dish.id, quantity: newQty })
+        .onConflictDoUpdate({ target: [cartItems.userId, cartItems.dishId], set: { quantity: newQty } });
+      await tx.update(carts).set({ restaurantId: dish.restaurantId, version: sql`${carts.version} + 1`, updatedAt: new Date() }).where(eq(carts.userId, userId));
+      return this.buildCartView(dish.restaurantId, await this.cartLines(tx, userId), v);
+    });
+  }
+
+  async updateCartItem(userId: string, input: { dish_id: string; quantity: number }): Promise<CartView> {
+    const v = await this.viewer(userId);
+    return this.db.transaction(async (tx) => {
+      const cart = await this.lockCart(tx, userId);
+      const lines = await this.cartLines(tx, userId);
+      if (!lines.some((l) => l.dishId === input.dish_id)) throw new DomainError("NOT_FOUND", `${input.dish_id} is not in the cart`);
+      if (input.quantity === 0) {
+        await tx.delete(cartItems).where(and(eq(cartItems.userId, userId), eq(cartItems.dishId, input.dish_id)));
+      } else {
+        await tx
+          .update(cartItems)
+          .set({ quantity: Math.min(this.cfg.maxQtyPerLine, input.quantity) })
+          .where(and(eq(cartItems.userId, userId), eq(cartItems.dishId, input.dish_id)));
+      }
+      const after = await this.cartLines(tx, userId);
+      await tx
+        .update(carts)
+        .set({ restaurantId: after.length ? cart.restaurantId : null, version: sql`${carts.version} + 1`, updatedAt: new Date() })
+        .where(eq(carts.userId, userId));
+      return this.buildCartView(after.length ? cart.restaurantId : null, after, v);
+    });
+  }
+
+  async clearCart(userId: string): Promise<CartView> {
+    const v = await this.viewer(userId);
+    await this.db.transaction(async (tx) => {
+      await this.lockCart(tx, userId);
+      await tx.delete(cartItems).where(eq(cartItems.userId, userId));
+      await tx.update(carts).set({ restaurantId: null, version: sql`${carts.version} + 1`, updatedAt: new Date() }).where(eq(carts.userId, userId));
+    });
+    return this.buildCartView(null, [], v);
+  }
+
+  private cartHash(restaurantId: string | null, lines: { dishId: string; quantity: number }[]): string {
+    const canon = [...lines]
+      .sort((a, b) => a.dishId.localeCompare(b.dishId))
+      .map((l) => `${l.dishId}:${l.quantity}:${this.catalogue.dish(l.dishId)?.price}`)
+      .join("|");
+    return createHash("sha256").update(`${restaurantId}|${canon}`).digest("hex");
+  }
+
+  // ---------------- preview / place ----------------
+  async previewOrder(userId: string): Promise<PreviewOrderOutput> {
+    const v = await this.viewer(userId);
+    const address = (await this.users.defaultAddress(userId))!;
+    const [c] = await this.db.select().from(carts).where(eq(carts.userId, userId));
+    const lines = await this.cartLines(this.db, userId);
+    if (!c?.restaurantId || !lines.length) throw new DomainError("CART_EMPTY", "The cart is empty");
+    const r = this.catalogue.restaurant(c.restaurantId)!;
+    if (!this.catalogue.isOpenNow(r)) throw new DomainError("RESTAURANT_CLOSED", `${r.name} is closed and cannot take orders right now`);
+    // Re-validate every line against the *current* profile (it may have changed since items were added).
+    const avoid = effectiveAllergens(v.allergens);
+    for (const l of lines) {
+      const d = this.catalogue.dish(l.dishId)!;
+      const reasons = unsafeReasons(v.diet, avoid, { veg_type: d.vegType, jain_friendly: d.jainFriendly, allergens: d.allergens });
+      if (reasons.length) {
+        throw new DomainError(reasons.some((x) => x.startsWith("contains")) ? "ALLERGEN_CONFLICT" : "DIET_VIOLATION",
+          `${d.name} in the cart is no longer safe for this profile (${reasons.join("; ")}). Remove it first.`);
+      }
+    }
+    const view = this.buildCartView(c.restaurantId, lines, v);
+    const id = `cnf_${randomBytes(16).toString("hex")}`;
+    const expiresAt = new Date(Date.now() + this.cfg.previewTtlMs);
+    const deliverTo = { label: address.label, line: address.line, city: address.city };
+    await this.db.insert(orderPreviews).values({
+      id, userId, cartHash: this.cartHash(c.restaurantId, lines), restaurantId: c.restaurantId, addressId: address.id,
+      subtotal: view.subtotal, deliveryFee: view.delivery_fee, total: view.total, etaMin: view.eta_min ?? 0,
+      needsHighValueAck: view.total > HIGH_VALUE_THRESHOLD, snapshot: { items: view.items, deliver_to: deliverTo }, expiresAt,
+    });
+    return {
+      confirmation_id: id, expires_at: expiresAt.toISOString(), restaurant: { id: r.id, name: r.name }, items: view.items,
+      subtotal: view.subtotal, delivery_fee: view.delivery_fee, total: view.total, eta_min: view.eta_min ?? 0, deliver_to: deliverTo,
+      requires_high_value_ack: view.total > HIGH_VALUE_THRESHOLD, over_budget: view.total > v.budget,
+    };
+  }
+
+  /**
+   * GUARDRAIL: an order can only be created from a valid, unexpired, unused preview that belongs to this user
+   * and still matches the cart byte-for-byte. Above ₹2,000 an explicit high-value acknowledgement is required.
+   * The delivery address comes from the preview (the user's saved address) — there is no address input.
+   */
+  async placeOrder(userId: string, input: { confirmation_id: string; high_value_ack?: boolean; idempotency_key?: string }): Promise<OrderView> {
+    if (input.idempotency_key) {
+      const [dup] = await this.db.select({ id: orders.id }).from(orders).where(and(eq(orders.userId, userId), eq(orders.idempotencyKey, input.idempotency_key)));
+      if (dup) return this.getOrder(userId, dup.id);
+    }
+    const orderId = await this.db.transaction(async (tx) => {
+      const [p] = await tx.select().from(orderPreviews).where(eq(orderPreviews.id, input.confirmation_id)).for("update");
+      if (!p || p.userId !== userId) throw new DomainError("INVALID_CONFIRMATION", "Unknown confirmation id. Call preview_order and get the user's explicit yes first.");
+      if (p.usedAt) throw new DomainError("CONFIRMATION_USED", "This confirmation id was already used. Preview the order again.");
+      if (p.expiresAt.getTime() < Date.now()) throw new DomainError("CONFIRMATION_EXPIRED", "This confirmation expired. Call preview_order again and re-confirm with the user.");
+      await this.lockCart(tx, userId);
+      const [c] = await tx.select().from(carts).where(eq(carts.userId, userId));
+      const lines = await this.cartLines(tx, userId);
+      if (!lines.length || this.cartHash(c?.restaurantId ?? null, lines) !== p.cartHash) {
+        throw new DomainError("CART_CHANGED", "The cart changed after the preview. Call preview_order again and re-confirm with the user.");
+      }
+      const r = this.catalogue.restaurant(p.restaurantId)!;
+      if (!this.catalogue.isOpenNow(r)) throw new DomainError("RESTAURANT_CLOSED", `${r.name} is closed and cannot take orders right now`);
+      if (p.needsHighValueAck && input.high_value_ack !== true) {
+        throw new DomainError("HIGH_VALUE_ACK_REQUIRED", `The total ₹${p.total} is above ₹${HIGH_VALUE_THRESHOLD}. Ask the user to confirm the amount again, then pass high_value_ack=true.`);
+      }
+      const id = `ORD-${randomBytes(5).toString("hex").toUpperCase()}`;
+      const snap = p.snapshot as { items: PreviewOrderOutput["items"]; deliver_to: PreviewOrderOutput["deliver_to"] };
+      await tx.insert(orders).values({
+        id, userId, restaurantId: p.restaurantId, previewId: p.id, status: "PLACED", subtotal: p.subtotal, deliveryFee: p.deliveryFee,
+        total: p.total, etaMin: p.etaMin, addressSnapshot: snap.deliver_to, idempotencyKey: input.idempotency_key ?? null,
+      });
+      await tx.insert(orderItems).values(
+        snap.items.map((i) => ({
+          orderId: id, dishId: i.dish_id, name: i.name, quantity: i.quantity, unitPrice: i.unit_price, vegType: i.veg_type,
+          spiceLevel: i.spice_level, allergens: i.allergens,
+        })),
+      );
+      await tx.insert(orderEvents).values({ orderId: id, status: "PLACED" });
+      await tx.update(orderPreviews).set({ usedAt: new Date() }).where(eq(orderPreviews.id, p.id));
+      await tx.delete(cartItems).where(eq(cartItems.userId, userId));
+      await tx.update(carts).set({ restaurantId: null, version: sql`${carts.version} + 1`, updatedAt: new Date() }).where(eq(carts.userId, userId));
+      await notifyOrder(tx, { order_id: id, user_id: userId, status: "PLACED" });
+      return id;
+    });
+    return this.getOrder(userId, orderId);
+  }
+
+  // ---------------- orders ----------------
+  async getOrder(userId: string, orderId: string): Promise<OrderView> {
+    const [o] = await this.db.select().from(orders).where(and(eq(orders.id, orderId), eq(orders.userId, userId)));
+    if (!o) throw new DomainError("NOT_FOUND", `Order ${orderId} not found`);
+    const items = await this.db.select().from(orderItems).where(eq(orderItems.orderId, o.id));
+    const events = await this.db.select().from(orderEvents).where(eq(orderEvents.orderId, o.id)).orderBy(asc(orderEvents.at));
+    const r = this.catalogue.restaurant(o.restaurantId);
+    const frac = simulatedRemainingFraction(o.status, o.statusChangedAt, this.cfg.simSpeed);
+    return {
+      order_id: o.id,
+      status: o.status,
+      restaurant: { id: o.restaurantId, name: r?.name ?? o.restaurantId },
+      items: items.map((i) => ({
+        dish_id: i.dishId, name: i.name, quantity: i.quantity, unit_price: i.unitPrice, line_total: i.unitPrice * i.quantity,
+        veg_type: i.vegType, spice_level: i.spiceLevel, allergens: i.allergens,
+      })),
+      subtotal: o.subtotal,
+      delivery_fee: o.deliveryFee,
+      total: o.total,
+      deliver_to: o.addressSnapshot as OrderView["deliver_to"],
+      placed_at: o.placedAt.toISOString(),
+      eta_min: o.etaMin,
+      eta_remaining_min: Math.round(o.etaMin * frac),
+      timeline: events.map((e) => ({ status: e.status as OrderStatus, at: e.at.toISOString() })),
+      can_cancel: CANCELLABLE.includes(o.status),
+    };
+  }
+
+  async trackOrder(userId: string, orderId?: string): Promise<OrderView> {
+    if (orderId) return this.getOrder(userId, orderId);
+    const [o] = await this.db.select({ id: orders.id }).from(orders).where(eq(orders.userId, userId)).orderBy(desc(orders.placedAt)).limit(1);
+    if (!o) throw new DomainError("NOT_FOUND", "No orders yet");
+    return this.getOrder(userId, o.id);
+  }
+
+  async cancelOrder(userId: string, orderId: string, reason?: string): Promise<OrderView> {
+    await this.db.transaction(async (tx) => {
+      const [o] = await tx.select().from(orders).where(and(eq(orders.id, orderId), eq(orders.userId, userId))).for("update");
+      if (!o) throw new DomainError("NOT_FOUND", `Order ${orderId} not found`);
+      if (!CANCELLABLE.includes(o.status)) {
+        throw new DomainError("CANNOT_CANCEL", `Order is ${o.status}; it can only be cancelled while PLACED or ACCEPTED`);
+      }
+      await tx.update(orders).set({ status: "CANCELLED", cancelReason: reason ?? null, statusChangedAt: new Date() }).where(eq(orders.id, orderId));
+      await tx.insert(orderEvents).values({ orderId, status: "CANCELLED" });
+      await notifyOrder(tx, { order_id: orderId, user_id: userId, status: "CANCELLED" });
+    });
+    return this.getOrder(userId, orderId);
+  }
+
+  async orderHistory(userId: string, limit = 5) {
+    const rows = await this.db.select({ id: orders.id }).from(orders).where(eq(orders.userId, userId)).orderBy(desc(orders.placedAt)).limit(limit);
+    const list = await Promise.all(rows.map((r) => this.getOrder(userId, r.id)));
+    const fav = await this.db.execute<{ restaurant_id: string; dish_id: string; dish_name: string; times_ordered: number }>(sql`
+      select o.restaurant_id, i.dish_id, i.name as dish_name, count(*)::int as times_ordered
+      from ${orderItems} i join ${orders} o on o.id = i.order_id
+      where o.user_id = ${userId} and o.status <> 'CANCELLED'
+      group by o.restaurant_id, i.dish_id, i.name
+      order by times_ordered desc, max(o.placed_at) desc limit 5`);
+    return {
+      orders: list,
+      favourites: [...fav].map((f) => ({ ...f, restaurant_name: this.catalogue.restaurant(f.restaurant_id)?.name ?? f.restaurant_id })),
+    };
+  }
+}
+
+export async function notifyOrder(tx: Tx | DB, payload: { order_id: string; user_id: string; status: string }) {
+  // Delivered on commit to every server instance LISTENing on this channel.
+  await tx.execute(sql`select pg_notify('order_events', ${JSON.stringify({ ...payload, at: new Date().toISOString() })})`);
+}
