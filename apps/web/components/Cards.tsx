@@ -1,6 +1,7 @@
 "use client";
-import { ArrowClockwise, HouseLine, MapPin, Moped, Storefront, Timer, WarningCircle } from "@phosphor-icons/react";
+import { ArrowClockwise, HouseLine, MapPin, Minus, Moped, Plus, Storefront, Timer, Trash, WarningCircle } from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
+import type { CartStore } from "@/lib/cart";
 import { FINE, gsap, reducedMotion, secs, useGSAP } from "@/lib/gsap";
 import { j, platesOf, type Cart, type Order, type Preview } from "@/lib/types";
 import { DishIcon } from "./DishArt";
@@ -131,23 +132,39 @@ export function LiveOrderCard({ initial, locked, onReorder }: { initial: Order; 
 
 export type Pick = { id: string; name: string; veg: string; price: number; eta_min: number; restaurant: string };
 
-/** Dishes Genie found, as things you can pick up instead of a list to read. */
-export function DishShelf({ picks, disabled, onAdd }: { picks: Pick[]; disabled: boolean; onAdd: (p: Pick) => void }) {
+/** Dishes Genie found, as things you can pick up instead of a list to read. Taps go straight to the plate, so you can take as many as you like. */
+export function DishShelf({ picks, store, busy, fresh, onReview }: { picks: Pick[]; store: CartStore; busy: boolean; /** Just arrived, so it makes an entrance. */ fresh: boolean; /** Set on the newest shelf only. */ onReview?: () => void }) {
   const row = useRef<HTMLUListElement>(null);
   useGSAP(() => {
-    if (!disabled) gsap.from(row.current!.querySelectorAll(".dish"), { y: -24, scale: 0.8, autoAlpha: 0, duration: secs(0.45), stagger: secs(0.05), ease: "power3.out" });
+    if (fresh) gsap.from(row.current!.querySelectorAll(".dish"), { y: -24, scale: 0.8, autoAlpha: 0, duration: secs(0.45), stagger: secs(0.05), ease: "power3.out" });
   }, []);
+  const step = "grid size-9 place-items-center rounded-full hover:bg-ink hover:text-white disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-ink";
+  const plates = platesOf(store.cart);
   return (
-    <ul ref={row} className="shelf my-3 flex snap-x gap-3 overflow-x-auto pb-3" aria-label="Dishes Genie found" tabIndex={0}>
-      {picks.map((p) => (
-        <li key={p.id} className="flex w-44 shrink-0 snap-start flex-col rounded-2xl bg-steel-soft p-3">
-          <DishIcon name={p.name} className="dish mx-auto size-24" />
-          <p className="mt-2 flex items-start gap-1.5 leading-tight font-semibold"><VegMark type={p.veg} />{p.name}</p>
-          <p className="mt-1 mb-3 text-sm leading-snug text-ink-soft">{p.restaurant}, {p.eta_min} min</p>
-          <div className="mt-auto flex items-center justify-between"><span className="num text-lg font-bold">{inr(p.price)}</span>
-            <button disabled={disabled} onClick={() => onAdd(p)} aria-label={`Add ${p.name} from ${p.restaurant}`} className="btn btn-rani px-3.5 py-1 text-sm">Add</button></div>
-        </li>
-      ))}
-    </ul>
+    <>
+      <ul ref={row} className="shelf my-3 flex snap-x gap-3 overflow-x-auto pb-3" aria-label="Dishes Genie found" tabIndex={0}>
+        {picks.map((p) => {
+          const n = store.count(p.id);
+          return (
+            <li key={p.id} className="flex w-44 shrink-0 snap-start flex-col rounded-2xl bg-steel-soft p-3">
+              <DishIcon name={p.name} className="dish mx-auto size-24" />
+              <p className="mt-2 flex items-start gap-1.5 leading-tight font-semibold"><VegMark type={p.veg} />{p.name}</p>
+              <p className="mt-1 mb-3 text-sm leading-snug text-ink-soft">{p.restaurant}, {p.eta_min} min</p>
+              <div className="mt-auto flex h-10 items-center justify-between gap-1"><span className="num text-lg font-bold">{inr(p.price)}</span>
+                {n === 0 ? <button disabled={busy} onClick={() => store.add(p.id)} aria-label={`Add ${p.name} from ${p.restaurant}, ${inr(p.price)}`} className="btn btn-rani px-3.5 py-1 text-sm">Add</button> : (
+                  <div className="flex items-center rounded-full bg-white p-0.5" role="group" aria-label={`Quantity of ${p.name}, ${inr(p.price)}`}>
+                    <button className={step} disabled={busy || store.saving} onClick={() => store.setQty({ dish_id: p.id, name: p.name }, n - 1)} aria-label={n === 1 ? `Remove ${p.name}` : `One less ${p.name}`}>{n === 1 ? <Trash weight="bold" /> : <Minus weight="bold" />}</button>
+                    <span className="num w-5 text-center font-bold" aria-live="polite">{n}</span>
+                    <button className={step} disabled={busy || n >= 20} onClick={() => store.add(p.id)} aria-label={`One more ${p.name}`}><Plus weight="bold" /></button>
+                  </div>
+                )}</div>
+            </li>
+          );
+        })}
+      </ul>
+      {onReview && picks.some((p) => store.count(p.id) > 0) && plates.length > 0 && (
+        <button className="btn bg-ink text-white hover:bg-ink/85" disabled={busy || store.saving} onClick={onReview}>Review {plates.length > 1 ? `${plates.length} orders` : "order"}, {inr(plates.reduce((s, p) => s + p.total, 0))}</button>
+      )}
+    </>
   );
 }

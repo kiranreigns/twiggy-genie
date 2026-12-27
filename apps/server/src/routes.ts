@@ -103,7 +103,10 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext) {
 
   // ---------------- cart ----------------
   app.get("/api/cart", async (req) => commerce.viewCart((await user(req)).id));
-  app.post("/api/cart/items", async (req) => commerce.addToCart((await user(req)).id, AddToCartInput.parse(req.body)));
+  app.post("/api/cart/items", async (req) => {
+    const u = await user(req), input = AddToCartInput.parse(req.body);
+    return commerce.addToCart(u.id, { ...input, avoid_allergens: [...(input.avoid_allergens ?? []), ...(await chatAvoid(u.id))] });
+  });
   app.patch("/api/cart/items/:dishId", async (req) => {
     const { dishId } = req.params as { dishId: string };
     const body = z.object({ quantity: z.number().int().min(0).max(20) }).parse(req.body);

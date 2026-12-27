@@ -217,6 +217,12 @@ describe("plate controls over REST: swap, undo, reorder", () => {
     expect((await go("POST", `/api/cart/items/${b.id}/swap`, { to: "D0001" })).body.error.code).toBe("CART_RESTAURANT_MISMATCH");
   });
 
+  it("adding dish after dish keeps them all, even when the taps overlap", async () => {
+    const go = rest(await token({ diet: "veg", city: "Bengaluru" }));
+    await Promise.all(["D0001", "D0003", "D0005", "D0001"].map((dish_id) => go("POST", "/api/cart/items", { dish_id, separate_order: true })));
+    expect(lines((await go("GET", "/api/cart")).body).sort()).toEqual([["D0001", 2], ["D0003", 1], ["D0005", 1]]);
+  });
+
   it("undo restores the exact plate, so an open bill is valid again", async () => {
     const go = rest(await token({ diet: "veg", city: "Bengaluru" }));
     const items = [{ dish_id: "D0001", quantity: 2 }];
@@ -268,6 +274,7 @@ describe("plate controls over REST: swap, undo, reorder", () => {
     const conv = (await go("POST", "/api/conversations")).body;
     await go("PUT", `/api/conversations/${conv.id}`, { state: { genie: { constraints: { avoid_allergens: ["dairy"] } } }, messages: [] });
     expect((await go("PUT", "/api/cart", { items: [{ dish_id: milk.id, quantity: 1 }] })).body.error.code).toBe("ALLERGEN_CONFLICT");
+    expect((await go("POST", "/api/cart/items", { dish_id: milk.id })).body.error.code).toBe("ALLERGEN_CONFLICT");
     const o = (await go("GET", `/api/cart/items/${milk.id}/swaps`)).body;
     const ids = [...o.milder, ...o.cheaper, ...o.faster].map((d: any) => d.dish_id);
     const menu = (await go("GET", "/api/restaurants/R043/menu")).body.dishes;

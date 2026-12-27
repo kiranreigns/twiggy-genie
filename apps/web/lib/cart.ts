@@ -13,7 +13,10 @@ export function useCart() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  /** Taps on + that the server hasn't answered yet, so the count moves at once. */
+  const [adding, setAdding] = useState<Record<string, number>>({});
   const version = useRef(0);
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
   const show = useCallback((c: Cart) => { version.current++; setCart(c); }, []);
 
   /** Rereads the cart, unless something newer arrived while the request was in flight. */
@@ -25,7 +28,13 @@ export function useCart() {
     } catch { /* the next change or turn refreshes it */ }
   }, [show]);
 
-  async function run<T>(call: () => Promise<T>, then: (r: T) => Omit<Notice, "id"> | null): Promise<boolean> {
+  /** Changes run one after another, so quick taps all count and an older answer never replaces a newer one. */
+  function run<T>(call: () => Promise<T>, then: (r: T) => Omit<Notice, "id"> | null): Promise<boolean> {
+    const next = queue.current.then(() => save(call, then));
+    queue.current = next;
+    return next;
+  }
+  async function save<T>(call: () => Promise<T>, then: (r: T) => Omit<Notice, "id"> | null): Promise<boolean> {
     setError(null);
     setNotice(null);
     setSaving(true);
@@ -47,7 +56,17 @@ export function useCart() {
   return {
     cart, saving, error, notice, show, refresh,
     dismiss: useCallback(() => setNotice(null), []),
-    setQty: (i: CartLine, quantity: number) => {
+    /** How many of a dish are on the plate, counting taps still being saved. */
+    count: (dishId: string) => (platesOf(cart).flatMap((p) => p.items).find((i) => i.dish_id === dishId)?.quantity ?? 0) + (adding[dishId] ?? 0),
+    add: async (dishId: string) => {
+      const bump = (n: number) => setAdding((a) => ({ ...a, [dishId]: (a[dishId] ?? 0) + n }));
+      bump(1);
+      // A dish from another restaurant sits beside the first as its own order.
+      const ok = await run(send("/api/cart/items", "POST", { dish_id: dishId, separate_order: true }), (c) => { show(c); bump(-1); return null; });
+      if (!ok) bump(-1);
+      return ok;
+    },
+    setQty: (i: Pick<CartLine, "dish_id" | "name">, quantity: number) => {
       const undo = before();
       return run(send(`/api/cart/items/${i.dish_id}`, "PATCH", { quantity }), (c) => { show(c); return quantity === 0 ? { text: `${i.name} removed`, undo } : null; });
     },

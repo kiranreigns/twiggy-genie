@@ -7,7 +7,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import ReactMarkdown from "react-markdown";
 import { FINE, gsap, reducedMotion, secs, useGSAP } from "@/lib/gsap";
 import { j, platesOf, type Cart, type Order, type Preview, type Profile } from "@/lib/types";
-import { useCart } from "@/lib/cart";
+import { useCart, type CartStore } from "@/lib/cart";
 import { useVoice } from "@/lib/voice";
 import { DishShelf, LiveOrderCard, type Pick, PreviewCard } from "./Cards";
 import { CartPanel } from "./CartPanel";
@@ -56,13 +56,16 @@ function layout(m: UIMessage) {
     if (name === "search_restaurants")
       for (const r of tp.output?.results ?? []) for (const d of (r.dishes ?? []).slice(0, 3)) if (r.restaurant.is_open !== false) picks.set(d.id, { ...d, restaurant: r.restaurant.name });
   });
+  // A full menu replaces the search samples: every dish on it can be picked up.
+  const menu = m.parts.findLast((p) => isToolUIPart(p) && getToolName(p) === "get_menu" && (p as any).output?.dishes) as any;
+  if (menu) { picks.clear(); if (menu.output.restaurant.is_open !== false) for (const d of menu.output.dishes) if (!d.unsafe) picks.set(d.id, { ...d, restaurant: menu.output.restaurant.name }); }
   const acted = out.some((b) => b.t === "preview" || b.t === "order");
   // The bill goes last, next to the composer: it is the thing to act on.
   out.sort((a, b) => Number(a.t === "preview") - Number(b.t === "preview"));
-  return { blocks: out, picks: acted ? [] : [...picks.values()].slice(0, 12), turn: (m.parts.find((p) => p.type === "data-turn") as any)?.data as { kind?: string; openBills?: string[] } | undefined };
+  return { blocks: out, picks: acted ? [] : [...picks.values()].slice(0, menu ? undefined : 12), turn: (m.parts.find((p) => p.type === "data-turn") as any)?.data as { kind?: string; openBills?: string[] } | undefined };
 }
 
-function Message({ m, last, busy, isNew, cart, say, change, locked, onReorder }: { m: UIMessage; last: boolean; busy: boolean; isNew: boolean; cart: Cart | null; say: (t: string) => void; change: () => void; locked: boolean; onReorder: (o: Order) => void }) {
+function Message({ m, last, busy, isNew, store, say, change, locked, onReorder }: { m: UIMessage; last: boolean; busy: boolean; isNew: boolean; store: CartStore; say: (t: string) => void; change: () => void; locked: boolean; onReorder: (o: Order) => void }) {
   const el = useRef<HTMLDivElement>(null);
   useGSAP(() => {
     if (isNew && m.role === "user") gsap.from(el.current!.firstElementChild, { y: 60, scale: 0.85, autoAlpha: 0, transformOrigin: "100% 100%", duration: secs(0.4), ease: "back.out(1.4)" });
@@ -71,6 +74,7 @@ function Message({ m, last, busy, isNew, cart, say, change, locked, onReorder }:
     const text = m.parts.map((p) => (p.type === "text" ? p.text : "")).join("");
     return <div ref={el} className="flex justify-end"><p className="max-w-[85%] rounded-3xl rounded-br-md bg-ink px-4 py-2.5 wrap-break-word whitespace-pre-wrap text-white">{text}</p></div>;
   }
+  const { cart } = store;
   const { blocks, picks, turn } = layout(m);
   const active = last && !busy;
   const isOpen = (p: Preview) => active && (turn?.openBills?.includes(p.confirmation_id) ?? true);
@@ -82,7 +86,7 @@ function Message({ m, last, busy, isNew, cart, say, change, locked, onReorder }:
         : b.t === "steps" ? <ToolTrace key={i} steps={b.steps} />
         : b.t === "preview" ? <PreviewCard key={i} p={b.data} active={isOpen(b.data)} several={open.length > 1} cart={cart} onSay={say} onChange={change} />
         : <LiveOrderCard key={i} initial={b.data} locked={locked} onReorder={onReorder} />)}
-      {picks.length > 0 && !(last && busy) && <DishShelf picks={picks} disabled={!active} onAdd={(p) => say(`Add 1 ${p.name} from ${p.restaurant}`)} />}
+      {picks.length > 0 && !(last && busy) && <DishShelf picks={picks} store={store} busy={busy} fresh={active && isNew} onReview={active ? () => say("Show me the order preview") : undefined} />}
       {open.length > 1 && <button className="btn mt-1 bg-ink text-white hover:bg-ink/85" onClick={() => say(`Place ${open.length > 2 ? "all" : "both"} orders`)}>Place {open.length > 2 ? "all" : "both"}, ₹{open.reduce((s, p) => s + p.total, 0).toLocaleString("en-IN")}</button>}
       {active && turn?.kind === "which_order" && <div className="mt-3 flex flex-wrap gap-2">{platesOf(cart).map((p) => <button key={p.restaurant!.id} className="btn btn-rani" onClick={() => say(p.restaurant!.name)}>{p.restaurant!.name}</button>)}<button className="btn btn-line" onClick={() => say(platesOf(cart).length > 2 ? "all" : "both")}>{platesOf(cart).length > 2 ? "All" : "Both"}</button></div>}
       {active && turn?.kind === "high_value_recheck" && <div className="mt-3 flex flex-wrap gap-2"><button className="btn btn-rani" onClick={() => say("yes")}>Yes, place it</button><button className="btn btn-line" onClick={change}>Change something</button></div>}
@@ -221,12 +225,13 @@ export function Genie({ profile, conversationId, initialMessages, initialLimit }
         }} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-4 sm:px-8">
           <div className="flex min-h-full max-w-3xl flex-col gap-5 pt-2 pb-6">
             {messages.length === 0 && <Craving name={profile.name.split(" ")[0]!} onAsk={send} />}
-            {messages.map((m) => <Message key={m.id} m={m} last={m === last} busy={busy} isNew={!old.has(m.id)} cart={cart} say={send} change={change} locked={locked} onReorder={reorder} />)}
+            {messages.map((m) => <Message key={m.id} m={m} last={m === last} busy={busy} isNew={!old.has(m.id)} store={store} say={send} change={change} locked={locked} onReorder={reorder} />)}
             {waiting && <Steam />}
             {error && <p role="alert" className="font-medium text-rani-dark">{limitNote(error) ?? "Genie lost the connection. Send your message again."}</p>}
           </div>
         </div>
 
+        {!wide && !sheet && store.error && <p role="alert" className="px-4 pb-2 font-medium text-rani-dark sm:px-8">{store.error}</p>}
         {!wide && !sheet && store.notice && <div className="px-4 pb-2"><NoticeBar key={store.notice.id} notice={store.notice} store={store} locked={locked} /></div>}
         {!wide && !!cart?.items.length && (
           <button onClick={() => setSheet("plate")} className="flex items-center justify-between bg-haldi px-5 py-3 text-left font-semibold">
