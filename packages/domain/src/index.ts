@@ -6,3 +6,4 @@ export * from "./catalogue";
 export * from "./users";
 export * from "./commerce";
 export * from "./simulator";
+export * from "./oauth";

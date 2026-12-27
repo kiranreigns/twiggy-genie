@@ -6,6 +6,7 @@ import rateLimit from "@fastify/rate-limit";
 import type { AppContext } from "./context";
 import { errorHandler } from "./errors";
 import { registerMcpRoutes } from "./mcp";
+import { registerOAuthRoutes } from "./oauth";
 import { registerRoutes } from "./routes";
 
 export async function buildApp(ctx: AppContext) {
@@ -33,6 +34,7 @@ export async function buildApp(ctx: AppContext) {
   });
   app.setErrorHandler(errorHandler);
   registerRoutes(app, ctx);
+  registerOAuthRoutes(app, ctx);
   registerMcpRoutes(app, ctx, (t) => ctx.users.resolveToken(t));
   return app;
 }

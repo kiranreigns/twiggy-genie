@@ -196,7 +196,7 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: AppContext, resolve
     if (!user) {
       return reply
         .status(401)
-        .header("WWW-Authenticate", `Bearer realm="twiggy", error="invalid_token", error_description="Get a token: POST ${ctx.config.PUBLIC_BASE_URL}/api/eval/token or from your Twiggy profile"`)
+        .header("WWW-Authenticate", `Bearer ${token ? `error="invalid_token", ` : ""}resource_metadata="${ctx.config.PUBLIC_BASE_URL}/.well-known/oauth-protected-resource/mcp", scope="orders"`)
         .send({ jsonrpc: "2.0", error: { code: -32001, message: "Unauthorized: missing or invalid bearer token" }, id: null });
     }
     if (req.method !== "POST") {

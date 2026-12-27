@@ -2,11 +2,15 @@ import { z } from "zod";
 
 const bool = z.union([z.boolean(), z.string()]).transform((v) => v === true || v === "true" || v === "1");
 
+const noSlash = (u: string) => u.replace(/\/+$/, "");
+
 const Env = z.object({
   NODE_ENV: z.string().default("development"),
   PORT: z.coerce.number().int().default(4000),
   HOST: z.string().default("0.0.0.0"),
-  PUBLIC_BASE_URL: z.string().url().default("http://localhost:4000"),
+  PUBLIC_BASE_URL: z.string().url().default("http://localhost:4000").transform(noSlash),
+  /** The web app, where people approve a connection from ChatGPT and others. */
+  WEB_BASE_URL: z.string().url().default("http://localhost:3000").transform(noSlash),
   DATABASE_URL: z.string().min(1),
   JWT_SECRET: z.string().min(16),
   CORS_ORIGINS: z.string().default("http://localhost:3000"),

@@ -57,6 +57,8 @@ curl -s -X POST http://localhost:4000/api/eval/token \
 
 **MCP Inspector:** run `npx @modelcontextprotocol/inspector`, choose transport **Streamable HTTP**, URL `http://localhost:4000/mcp`, and add the header `Authorization: Bearer <token>`.
 
+**ChatGPT and Claude (web, desktop or mobile)** need Twiggy at a public https address (see [Deployment](#deployment)). Add a custom connector with `https://<your-api>/mcp`. The assistant opens Twiggy, you log in and approve, and it is connected. No token to copy. Connections are listed on the profile page, where each can be ended.
+
 **Claude Desktop**, in `claude_desktop_config.json`, through the `mcp-remote` bridge:
 
 ```json
@@ -133,6 +135,7 @@ travel_minutes = ceil(haversine_km / 25 km/h × 60) + 3 min handoff
 - Inputs: zod validation on every input and a body size limit.
 - Transport: helmet and a CORS allow-list. `/mcp` also checks the Origin header to block DNS-rebinding attacks.
 - Abuse limits: rate limits per IP and per token.
+- Assistant sign-in: OAuth 2.1 following the MCP authorization spec. PKCE is required, codes work once, access tokens last an hour, and refresh tokens change on every use. Reusing an old code or refresh token ends the connection. These tokens open `/mcp` only, so a connected assistant can't change allergies or create more tokens. The approval page names the site you will be sent back to.
 - Auth storage: passwords hashed with argon2id. Tokens are stored hashed. The web session is an httpOnly SameSite JWT cookie.
 - Logs: pino structured logs, with tokens, cookies and passwords redacted.
 - Writes: transactional order placement with row locks.

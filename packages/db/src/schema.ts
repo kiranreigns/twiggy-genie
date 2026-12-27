@@ -39,15 +39,50 @@ export const apiTokens = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
     tokenHash: text("token_hash").notNull(),
-    kind: text("kind").notNull().$type<"mcp" | "eval" | "agent">(),
+    kind: text("kind").notNull().$type<"mcp" | "eval" | "agent" | "oauth">(),
     label: text("label"),
+    grantId: uuid("grant_id").references(() => oauthGrants.id, { onDelete: "cascade" }), // set for kind "oauth"
     expiresAt: ts("expires_at").notNull(),
     revokedAt: ts("revoked_at"),
     lastUsedAt: ts("last_used_at"),
     createdAt: ts("created_at").notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("api_tokens_hash_idx").on(t.tokenHash), index("api_tokens_user_idx").on(t.userId)],
+  (t) => [uniqueIndex("api_tokens_hash_idx").on(t.tokenHash), index("api_tokens_user_idx").on(t.userId), index("api_tokens_grant_idx").on(t.grantId)],
 );
+
+/** Assistants that registered themselves to connect over OAuth. */
+export const oauthClients = pgTable("oauth_clients", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  redirectUris: text("redirect_uris").array().notNull(),
+  createdAt: ts("created_at").notNull().defaultNow(),
+});
+
+/** One user's approval of one assistant. Ending it ends every token issued under it. */
+export const oauthGrants = pgTable(
+  "oauth_grants",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    clientId: text("client_id").notNull().references(() => oauthClients.id, { onDelete: "cascade" }),
+    refreshHash: text("refresh_hash").notNull(),
+    previousRefreshHash: text("previous_refresh_hash"),
+    expiresAt: ts("expires_at").notNull(),
+    revokedAt: ts("revoked_at"),
+    createdAt: ts("created_at").notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("oauth_grants_refresh_idx").on(t.refreshHash), index("oauth_grants_previous_idx").on(t.previousRefreshHash), index("oauth_grants_user_idx").on(t.userId)],
+);
+
+export const oauthCodes = pgTable("oauth_codes", {
+  codeHash: text("code_hash").primaryKey(),
+  clientId: text("client_id").notNull().references(() => oauthClients.id, { onDelete: "cascade" }),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  redirectUri: text("redirect_uri").notNull(),
+  codeChallenge: text("code_challenge").notNull(),
+  expiresAt: ts("expires_at").notNull(),
+  grantId: uuid("grant_id").references(() => oauthGrants.id, { onDelete: "cascade" }), // set once used
+});
 
 export const restaurants = pgTable("restaurants", {
   id: text("id").primaryKey(),

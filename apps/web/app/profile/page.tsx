@@ -37,11 +37,15 @@ export default function ProfilePage() {
   const [save, setSave] = useState<"idle" | "saving" | "saved">("idle");
   const [err, setErr] = useState<string | null>(null);
   const [tokens, setTokens] = useState<Tok[]>([]);
+  const [apps, setApps] = useState<{ id: string; name: string; createdAt: string }[]>([]);
+  const [mcpUrl, setMcpUrl] = useState("");
   const [fresh, setFresh] = useState<{ token: string; mcp_url: string } | null>(null);
 
   useEffect(() => {
     j<Profile>("/api/me").then((v) => { setP(v); setTaste({ diet: v.diet, allergens: v.allergens, budget: v.default_budget }); }).catch(() => router.push("/login"));
     j<Tok[]>("/api/me/tokens").then(setTokens).catch(() => {});
+    j<typeof apps>("/api/me/connections").then(setApps).catch(() => {});
+    j<{ mcp_url: string }>("/api/mcp-info").then((v) => setMcpUrl(v.mcp_url)).catch(() => {});
   }, [router]);
 
   async function onSave(e: React.FormEvent<HTMLFormElement>) {
@@ -71,6 +75,11 @@ export default function ProfilePage() {
     setTokens(await j<Tok[]>("/api/me/tokens"));
   });
 
+  const disconnect = (id: string) => attempt(async () => {
+    await j(`/api/me/connections/${id}`, { method: "DELETE" });
+    setApps(await j<typeof apps>("/api/me/connections"));
+  });
+
   return (
     <TableShell bowls={p ? samplePlate(taste) : []} title="What lands on your plate"
       note={taste.allergens.length ? `Genie never adds anything with ${taste.allergens.map(allergenName).join(", ")}.` : "No allergens set. Genie follows your diet only."}>
@@ -91,7 +100,19 @@ export default function ProfilePage() {
 
           <section className="space-y-4 border-t-2 border-steel pt-10">
             <h2 className="display text-2xl">Order from another AI assistant</h2>
-            <p className="text-ink-soft">Create a token and add Twiggy to an assistant that supports MCP, such as Claude Desktop or Cursor. Your diet and allergens apply there too.</p>
+            <p className="text-ink-soft">In ChatGPT or Claude, add a custom connector with this address, then log in here when it asks. Your diet and allergens apply there too.</p>
+            {mcpUrl && <div className="rounded-lg bg-haldi-soft p-4"><CopyRow label="Server URL" value={mcpUrl} />{/\/\/(localhost|127\.)/.test(mcpUrl) && <p className="mt-2 text-sm">This address only works for apps on this computer.</p>}</div>}
+            {apps.length > 0 && (
+              <ul className="divide-y-2 divide-steel-soft">
+                {apps.map((a) => (
+                  <li key={a.id} className="flex items-center gap-3 py-3">
+                    <div className="min-w-0 flex-1"><p className="font-semibold break-words">{a.name}</p><p className="text-sm text-ink-soft">Connected {date(a.createdAt)}</p></div>
+                    <button onClick={() => disconnect(a.id)} className="btn btn-line px-3 py-1.5 text-sm"><Trash weight="bold" />Disconnect</button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="text-ink-soft">For an assistant that asks for a token instead, such as Cursor, create one here.</p>
             <button onClick={createToken} className="btn bg-ink text-white hover:bg-ink/85">Create token</button>
             {fresh && (
               <div className="space-y-3 rounded-lg bg-haldi-soft p-4">

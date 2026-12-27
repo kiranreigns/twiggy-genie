@@ -2,7 +2,7 @@
 import { WarningCircle } from "@phosphor-icons/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { gsap, secs, useGSAP } from "@/lib/gsap";
 import { j } from "@/lib/types";
 import { allergenName, CITIES, FoodProfileFields, samplePlate, type Taste } from "./FoodProfile";
@@ -31,6 +31,9 @@ function useDemo(run: boolean) {
   return { line, served };
 }
 
+/** Where to go afterwards. Only the connect page may be named, so a link can't send anyone elsewhere. */
+const after = () => { const n = new URLSearchParams(location.search).get("next"); return n?.startsWith("/connect?") ? n : null; };
+
 export function AuthForm({ mode }: { mode: "login" | "signup" }) {
   const router = useRouter();
   const signup = mode === "signup";
@@ -41,6 +44,8 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
   const { contextSafe } = useGSAP({ scope: form });
   const nudge = contextSafe(() => gsap.fromTo(form.current, { x: 0 }, { keyframes: { x: [0, -9, 8, -5, 3, 0] }, duration: secs(0.4) }));
   const demo = useDemo(!signup);
+  const [query, setQuery] = useState("");
+  useEffect(() => { if (after()) setQuery(location.search); }, []);
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -52,7 +57,8 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
       : { email: f.get("email"), password: f.get("password") };
     try {
       await j(`/api/auth/${mode}`, { method: "POST", body: JSON.stringify(body) });
-      router.push("/");
+      const next = after();
+      if (next) location.assign(next); else router.push("/");
     } catch (e) {
       setErr((e as Error).message);
       setBusy(false);
@@ -88,7 +94,7 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
         <button disabled={busy} className="btn btn-rani w-full py-3 text-lg">{busy ? (signup ? "Creating account…" : "Logging in…") : signup ? "Create account" : "Log in"}</button>
         <p className="text-ink-soft">
           {signup ? "Already have an account? " : "New to Twiggy? "}
-          <Link className="font-semibold text-ink underline decoration-2 underline-offset-4 hover:text-rani" href={signup ? "/login" : "/signup"}>{signup ? "Log in" : "Create an account"}</Link>
+          <Link className="font-semibold text-ink underline decoration-2 underline-offset-4 hover:text-rani" href={(signup ? "/login" : "/signup") + query}>{signup ? "Log in" : "Create an account"}</Link>
         </p>
       </form>
     </TableShell>

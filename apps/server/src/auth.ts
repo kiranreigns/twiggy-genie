@@ -31,6 +31,8 @@ export async function issueSession(ctx: AppContext, reply: FastifyReply, userId:
 export async function resolveUser(ctx: AppContext, req: FastifyRequest): Promise<User | null> {
   const authz = req.headers.authorization;
   const bearer = authz?.toLowerCase().startsWith("bearer ") ? authz.slice(7).trim() : undefined;
+  // A connected assistant may use /mcp and nothing else: not the profile, and not the creation of further tokens.
+  if (bearer?.startsWith("tg_oauth_")) return null;
   if (bearer?.startsWith("tg_")) return ctx.users.resolveToken(bearer);
   const jwt = bearer ?? req.cookies?.[SESSION_COOKIE];
   if (!jwt) return null;
