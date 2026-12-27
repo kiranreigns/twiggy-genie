@@ -9,7 +9,9 @@ const MAX_BYTES = 3 * 1024 * 1024; // about 30 s of browser audio, with room to 
 
 /** Turns a short recording into text. It never sends or orders anything: the browser decides what to do with the text. */
 export async function POST(req: Request) {
-  const me = await api("/api/me", { cookie: (await cookies()).toString() });
+  // Also counts towards the daily limit, like a chat message.
+  const me = await api<{ error?: { message: string } }>("/api/auth/agent-token", { method: "POST", cookie: (await cookies()).toString(), body: "{}" });
+  if (me.status === 429) return Response.json(me.data, { status: 429 });
   if (me.status !== 200) return Response.json({ error: { message: "Log in again to use voice." } }, { status: 401 });
   if (!req.headers.get("content-type")?.startsWith("audio/")) return Response.json({ error: { message: "Expected audio." } }, { status: 415 });
   if (Number(req.headers.get("content-length") ?? 0) > MAX_BYTES) return Response.json({ error: { message: "That recording is too long." } }, { status: 413 });

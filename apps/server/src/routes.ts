@@ -47,6 +47,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext) {
   /** Short-lived bearer the Genie web agent uses to call /mcp on the user's behalf. */
   app.post("/api/auth/agent-token", async (req) => {
     const u = await user(req);
+    await users.checkDailyUse(u.id, { perUser: config.GENIE_DAILY_LIMIT_PER_USER, total: config.GENIE_DAILY_LIMIT_TOTAL });
     const { token, expiresAt } = await users.issueToken(u.id, "agent", 15 * 60 * 1000, "genie-web");
     return { token, expires_at: expiresAt.toISOString() };
   });
@@ -65,8 +66,8 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext) {
   // ---------------- profile & personal MCP tokens ----------------
   app.get("/api/me", async (req) => users.profile((await user(req)).id));
   app.patch("/api/me", async (req) => users.updateProfile((await user(req)).id, ProfileUpdate.parse(req.body)));
-  app.get("/api/me/tokens", async (req) => users.listTokens((await user(req)).id));
   app.get("/api/mcp-info", async () => ({ mcp_url: `${config.PUBLIC_BASE_URL}/mcp` }));
+  app.get("/api/me/tokens", async (req) => users.listTokens((await user(req)).id));
   app.post("/api/me/tokens", async (req) => {
     const u = await user(req);
     const { label } = z.object({ label: z.string().max(60).optional() }).parse(req.body ?? {});

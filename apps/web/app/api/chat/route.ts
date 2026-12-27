@@ -23,7 +23,8 @@ export async function POST(req: Request) {
   const conv = await api<Conversation>(`/api/conversations/${encodeURIComponent(body.id)}`, { cookie });
   if (conv.status === 401) return Response.json({ error: "unauthorized" }, { status: 401 });
   if (conv.status !== 200) return Response.json({ error: "conversation not found" }, { status: 404 });
-  const tok = await api<{ token: string }>("/api/auth/agent-token", { method: "POST", cookie, body: "{}" });
+  const tok = await api<{ token: string; error?: { message: string } }>("/api/auth/agent-token", { method: "POST", cookie, body: "{}" });
+  if (tok.status === 429) return Response.json(tok.data, { status: 429 });
   if (tok.status !== 200) return Response.json({ error: "unauthorized" }, { status: 401 });
 
   const userMessage: UIMessage = { id: body.message.id, role: "user", parts: [{ type: "text", text }] };

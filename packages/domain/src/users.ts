@@ -112,6 +112,17 @@ export class UserService {
     return { token, expiresAt };
   }
 
+  /** Genie takes one short-lived token per message, so recent ones are a count of recent use. */
+  async checkDailyUse(userId: string, limits: { perUser: number; total: number }): Promise<void> {
+    if (!limits.perUser && !limits.total) return;
+    const [n] = await this.db
+      .select({ total: sql<number>`count(*)::int`, mine: sql<number>`(count(*) filter (where ${apiTokens.userId} = ${userId}))::int` })
+      .from(apiTokens)
+      .where(and(eq(apiTokens.kind, "agent"), gt(apiTokens.createdAt, sql`now() - interval '24 hours'`)));
+    if (limits.perUser && n!.mine >= limits.perUser) throw new DomainError("LIMIT_REACHED", "You've reached today's message limit. Your plate is saved, so try again tomorrow.");
+    if (limits.total && n!.total >= limits.total) throw new DomainError("LIMIT_REACHED", "Genie is fully booked for today. Your plate is saved, so try again tomorrow.");
+  }
+
   async resolveToken(token: string): Promise<User | null> {
     if (!token.startsWith("tg_") || token.length > 200) return null;
     const [row] = await this.db

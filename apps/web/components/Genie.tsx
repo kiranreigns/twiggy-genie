@@ -90,6 +90,9 @@ function Message({ m, last, busy, isNew, cart, say, change, locked, onReorder }:
   );
 }
 
+/** The server explains a reached daily limit in its reply; anything else is a dropped connection. */
+const limitNote = (e: Error) => { try { const x = JSON.parse(e.message).error; return x.code === "LIMIT_REACHED" ? (x.message as string) : null; } catch { return null; } };
+
 export function Genie({ profile, conversationId, initialMessages, initialLimit }: { profile: Profile; conversationId: string; initialMessages: UIMessage[]; initialLimit: number | null }) {
   const wide = useWide();
   const store = useCart();
@@ -220,7 +223,7 @@ export function Genie({ profile, conversationId, initialMessages, initialLimit }
             {messages.length === 0 && <Craving name={profile.name.split(" ")[0]!} onAsk={send} />}
             {messages.map((m) => <Message key={m.id} m={m} last={m === last} busy={busy} isNew={!old.has(m.id)} cart={cart} say={send} change={change} locked={locked} onReorder={reorder} />)}
             {waiting && <Steam />}
-            {error && <p role="alert" className="font-medium text-rani-dark">Genie lost the connection. Send your message again.</p>}
+            {error && <p role="alert" className="font-medium text-rani-dark">{limitNote(error) ?? "Genie lost the connection. Send your message again."}</p>}
           </div>
         </div>
 

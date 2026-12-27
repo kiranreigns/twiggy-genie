@@ -23,6 +23,9 @@ const Env = z.object({
   EVAL_TOKEN_TTL_HOURS: z.coerce.number().positive().default(24),
   MCP_TOKEN_TTL_DAYS: z.coerce.number().positive().default(30),
   LOG_LEVEL: z.string().default("info"),
+  /** Genie messages allowed per 24 hours, so a public site can't run up the AI bill. 0 means no limit. */
+  GENIE_DAILY_LIMIT_PER_USER: z.coerce.number().int().min(0).default(0),
+  GENIE_DAILY_LIMIT_TOTAL: z.coerce.number().int().min(0).default(0),
 });
 export type Config = z.infer<typeof Env> & { corsOrigins: string[] };
 

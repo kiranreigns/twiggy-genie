@@ -298,7 +298,7 @@ export const ERROR_CODES = [
   "NO_ADDRESS",
   "VALIDATION",
   "UNAUTHORIZED",
-  "CONFLICT",
+  "CONFLICT", "LIMIT_REACHED",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
