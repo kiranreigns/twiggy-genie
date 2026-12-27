@@ -24,6 +24,38 @@ The project has three pieces. [ARCHITECTURE.md](ARCHITECTURE.md) explains how th
 
 ---
 
+## Order food from your AI assistant
+
+Use this address anywhere: `https://twiggy-genie-api-4tsl.onrender.com/mcp`. If it doesn't answer at first, open [/healthz](https://twiggy-genie-api-4tsl.onrender.com/healthz), wait for `ok`, then try again.
+
+**1. Connect**
+
+| Assistant | Steps |
+|---|---|
+| **ChatGPT** (web) | [Plugins](https://chatgpt.com/plugins) → **+** → **Add custom MCP server** → paste the address → **OAuth** → **Create as a plugin** → install it. OpenAI lists this for Business (admins and owners) and Enterprise/Edu plans. |
+| **Claude** (web or desktop) | [Connectors](https://claude.ai/customize/connectors) → **+ Add** → **Add custom connector** → paste the address → **OAuth** → **Add**. On Team and Enterprise plans, an owner adds it first. |
+| **Cursor** | Put the config below in `.cursor/mcp.json`. |
+| **MCP Inspector** | Run `npx @modelcontextprotocol/inspector`, choose **Streamable HTTP**, paste the address and add the header `Authorization: Bearer <token>`. |
+
+ChatGPT and Claude open Twiggy so you can log in and approve; there is no token to copy. Cursor and Inspector need a token from your **Profile** page in the web app, or a [test token](#getting-a-test-token-graders).
+
+```json
+{ "mcpServers": { "twiggy": { "url": "https://twiggy-genie-api-4tsl.onrender.com/mcp", "headers": { "Authorization": "Bearer <token>" } } } }
+```
+
+**2. Order**, one message at a time:
+
+1. "Find me a veg dinner under ₹300"
+2. "Add the first one and show me the bill"
+3. "Yes, place it"
+4. "Track my order"
+
+In ChatGPT, type `@` and pick Twiggy for each message. In Claude, turn Twiggy on under **+** → **Connectors**. Orders are simulated: nothing is charged or delivered.
+
+**Tested so far:** MCP Inspector, the official MCP client (including sign-in) and curl. ChatGPT, Claude and Cursor steps follow their current docs but haven't been run with real accounts yet.
+
+---
+
 ## Quick start
 
 Prerequisites: Node ≥ 22 and Docker.
@@ -65,38 +97,20 @@ For the live server, use `https://twiggy-genie-api-4tsl.onrender.com` in place o
 - Use the token as `Authorization: Bearer <token>` on `POST /mcp`. Tokens are opaque, stored only as SHA-256 hashes, and expire after 24 hours by default.
 - Real users create personal MCP tokens on the **Profile** page of the web app.
 
-### Connecting a real MCP client
-
-**MCP Inspector:** run `npx @modelcontextprotocol/inspector`, choose transport **Streamable HTTP**, URL `http://localhost:4000/mcp`, and add the header `Authorization: Bearer <token>`.
-
-**ChatGPT and Claude (web, desktop or mobile)** need Twiggy at a public https address (see [Deployment](#deployment)). Add a custom connector with `https://<your-api>/mcp`. The assistant opens Twiggy, you log in and approve, and it is connected. No token to copy. Connections are listed on the profile page, where each can be ended.
-
-**Claude Desktop**, in `claude_desktop_config.json`, through the `mcp-remote` bridge:
-
-```json
-{
-  "mcpServers": {
-    "twiggy": {
-      "command": "npx",
-      "args": ["-y", "mcp-remote", "http://localhost:4000/mcp", "--header", "Authorization: Bearer ${TWIGGY_TOKEN}"],
-      "env": { "TWIGGY_TOKEN": "tg_eval_…" }
-    }
-  }
-}
-```
-
-**Cursor**, in `.cursor/mcp.json`:
-
-```json
-{ "mcpServers": { "twiggy": { "url": "http://localhost:4000/mcp", "headers": { "Authorization": "Bearer tg_eval_…" } } } }
-```
-
-**curl:**
+### Placing an order with curl
 
 ```bash
-curl -s localhost:4000/mcp -H "authorization: Bearer $T" -H 'content-type: application/json' \
+API=https://twiggy-genie-api-4tsl.onrender.com   # or http://localhost:4000
+T=tg_eval_…                                      # the token from above
+call() { curl -s $API/mcp -H "authorization: Bearer $T" -H 'content-type: application/json' \
   -H 'accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_menu","arguments":{"restaurant_id":"R001"}}}'
+  -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}"; echo; }
+
+call search_restaurants '{"max_price":300}'            # pick a dish id
+call add_to_cart '{"dish_id":"D2118","quantity":1}'    # D2118 is in Bengaluru
+call preview_order '{}'                                # the bill, with a confirmation_id
+call place_order '{"confirmation_id":"cnf_…"}'         # refused without a valid id
+call track_order '{}'
 ```
 
 ---
