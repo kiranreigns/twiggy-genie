@@ -292,5 +292,5 @@ Good to know:
 - **Sleep.** Render's free service sleeps after 15 quiet minutes and takes about a minute to wake. A free uptime monitor that opens `https://<your-api>/healthz` every 10 minutes prevents that. Render gives 750 free hours a month and one service uses at most 744, so run nothing else on that workspace's free plan.
 - **Pause.** Supabase pauses a free project after a week without activity. The running API keeps it active.
 - **Daily message cap.** `GENIE_DAILY_LIMIT_PER_USER` (60) and `GENIE_DAILY_LIMIT_TOTAL` (600) stop strangers from running up the OpenAI bill. Assistants connected through `/mcp` use their own model and don't count.
-- **Test tokens.** `POST /api/eval/token` stays open so graders can use it. Set `EVAL_TOKEN_ENABLED=false` once it isn't needed.
+- **Test tokens.** `POST /api/eval/token` stays open so anyone can try the MCP server without an account. Set `EVAL_TOKEN_ENABLED=false` once it isn't needed.
 - **Elsewhere.** The `Dockerfile` runs on any container host. Set `DATABASE_URL`, `JWT_SECRET`, `PUBLIC_BASE_URL` and `WEB_BASE_URL`.

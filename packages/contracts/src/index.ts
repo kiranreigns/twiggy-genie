@@ -72,7 +72,7 @@ export const ProfileUpdate = z.object({
     .optional(),
 });
 
-/** Contract used by the graders: POST /api/eval/token */
+/** Body of POST /api/eval/token, which creates a test user. */
 export const EvalTokenInput = z.object({
   diet: Diet,
   allergens: LooseAllergenList.default([]),

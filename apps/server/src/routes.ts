@@ -52,7 +52,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext) {
     return { token, expires_at: expiresAt.toISOString() };
   });
 
-  /** Grader contract: create a fresh user with the given profile and return an MCP bearer token. */
+  /** Test tokens: creates a fresh user with the given profile and returns an MCP bearer token. */
   app.post("/api/eval/token", { config: { rateLimit: { max: 120, timeWindow: "1 minute" } } }, async (req, reply) => {
     if (!config.EVAL_TOKEN_ENABLED) return reply.status(404).send({ error: { code: "NOT_FOUND", message: "Disabled" } });
     const p = EvalTokenInput.parse(req.body ?? {});
