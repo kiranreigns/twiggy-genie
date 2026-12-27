@@ -13,6 +13,7 @@ import { DishShelf, LiveOrderCard, type Pick, PreviewCard } from "./Cards";
 import { CartPanel } from "./CartPanel";
 import { Craving } from "./Craving";
 import { allergenName } from "./FoodProfile";
+import { Logo } from "./Logo";
 import { NoticeBar } from "./NoticeBar";
 import { PastOrders } from "./PastOrders";
 import { Rupees } from "./Rupees";
@@ -188,9 +189,12 @@ export function Genie({ profile, conversationId, initialMessages, initialLimit }
     <div className="grid h-dvh grid-cols-1 lg:grid-cols-[minmax(0,1fr)_410px]">
       <section className="flex min-h-0 min-w-0 flex-col">
         <header className="flex items-center justify-between gap-3 px-4 py-3 sm:px-8">
-          <div className="min-w-0">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+            <Logo className="h-11 sm:h-14" />
+            <div className="min-w-0">
             <h1 className="display text-[17px] whitespace-nowrap sm:text-xl">Twiggy Genie</h1>
             <p className="truncate text-sm text-ink-soft">{profile.allergens.length ? `Never ${profile.allergens.map(allergenName).join(", ")}` : "No allergens set"}, delivering in {profile.address?.city}</p>
+            </div>
           </div>
           <nav className="flex shrink-0 items-center" aria-label="Main">
             <button onClick={() => { if (speak) speechSynthesis?.cancel(); setSpeak(!speak); }} aria-pressed={speak} aria-label="Read replies aloud" title="Read replies aloud" className={`${nav} ${speak ? "bg-haldi hover:bg-haldi" : ""}`}>{speak ? <SpeakerHigh size={20} weight="fill" /> : <SpeakerSlash size={20} />}</button>
