@@ -248,10 +248,13 @@ Full transcripts: `evals/results/final-run-a.json` and `final-run-b.json`.
 | Variable | Default | Notes |
 |---|---|---|
 | `DATABASE_URL` | `postgres://twiggy:twiggy@localhost:5433/twiggy` | |
+| `DB_POOL_MAX` | `10` | Most database connections one server opens |
 | `JWT_SECRET` | none | Required. Generate one with `openssl rand -hex 32`. The server refuses to start in production with the example value. |
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | `gpt-4.1-mini` | Used by Genie and the evals |
 | `EVAL_TOKEN_ENABLED` | `true` | Turns `/api/eval/token` on or off |
 | `ENFORCE_OPEN_HOURS` | `false` | Also enforces `open_hours` in IST (`is_open:false` is always enforced) |
+| `PUBLIC_BASE_URL`, `WEB_BASE_URL` | `http://localhost:4000`, `http://localhost:3000` | Public addresses of the API and web app, used for assistant sign-in |
+| `GENIE_DAILY_LIMIT_PER_USER`, `GENIE_DAILY_LIMIT_TOTAL` | `0` | Genie messages per 24 hours. 0 means no limit |
 | `SIM_SPEED` | `1` | Higher is a faster simulated lifecycle |
 | `DELIVERY_FEE` | `0` | Added to the total, and counted against budget limits |
 | `CORS_ORIGINS` | `http://localhost:3000` | Browser origins allowed for the API and `/mcp` |
@@ -267,5 +270,18 @@ Full transcripts: `evals/results/final-run-a.json` and `final-run-b.json`.
 
 ### Deployment
 
-- **API + MCP:** the `Dockerfile` runs migrations and the idempotent seed, then starts the server. It suits Render, Railway or Fly. Point `DATABASE_URL` at Neon or Supabase.
-- **Web:** deploy `apps/web` to Vercel and set `TWIGGY_API_URL` and `OPENAI_API_KEY`.
+Three free plans, one per part. Create them in this order.
+
+1. **Database, on [Supabase](https://supabase.com).** Create a project in **Southeast Asia (Singapore)** and turn the **Data API** off, since the app doesn't use it. Under **Connect**, copy the **Session pooler** address (port 5432), put your password in it and add `?sslmode=require` to the end. The direct address is IPv6 only on the free plan, and the transaction pooler (port 6543) can't carry live order updates.
+2. **API and `/mcp`, on [Render](https://render.com).** Choose **New > Blueprint** and pick this repository. `render.yaml` sets everything up and asks for two values: `DATABASE_URL` is the address from step 1, and `WEB_BASE_URL` is where the web app will be, such as `https://twiggy-genie.vercel.app`. The first start creates the tables and loads the restaurants.
+3. **Web app, on [Vercel](https://vercel.com).** Import this repository and set **Root Directory** to `apps/web`. Add `TWIGGY_API_URL` (the API's address from Render, with no slash at the end) and `OPENAI_API_KEY`.
+4. **Check the address.** If Vercel gave the web app a different address from the one in step 2, correct `WEB_BASE_URL` in Render. Assistant sign-in sends people there.
+5. **Set a monthly spending limit** on the OpenAI key.
+
+Good to know:
+
+- **Sleep.** Render's free service sleeps after 15 quiet minutes and takes about a minute to wake. A free uptime monitor that opens `https://<your-api>/healthz` every 10 minutes prevents that. Render gives 750 free hours a month and one service uses at most 744, so run nothing else on that workspace's free plan.
+- **Pause.** Supabase pauses a free project after a week without activity. The running API keeps it active.
+- **Daily message cap.** `GENIE_DAILY_LIMIT_PER_USER` (60) and `GENIE_DAILY_LIMIT_TOTAL` (600) stop strangers from running up the OpenAI bill. Assistants connected through `/mcp` use their own model and don't count.
+- **Test tokens.** `POST /api/eval/token` stays open so graders can use it. Set `EVAL_TOKEN_ENABLED=false` once it isn't needed.
+- **Elsewhere.** The `Dockerfile` runs on any container host. Set `DATABASE_URL`, `JWT_SECRET`, `PUBLIC_BASE_URL` and `WEB_BASE_URL`.

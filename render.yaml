@@ -1,0 +1,18 @@
+# Render Blueprint for the API and /mcp. The web app runs on Vercel and the database on Supabase: see "Deployment" in README.md.
+# Values marked sync: false are asked for once, when the Blueprint is created.
+services:
+  - type: web
+    name: twiggy-genie-api
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /healthz
+    envVars:
+      - { key: DATABASE_URL, sync: false } # Supabase session pooler address, ending in ?sslmode=require
+      - { key: WEB_BASE_URL, sync: false } # the web app's address on Vercel
+      - { key: JWT_SECRET, generateValue: true }
+      # Supabase's free pooler allows 15 connections, and two servers overlap during a deploy
+      - { key: DB_POOL_MAX, value: "5" }
+      - { key: GENIE_DAILY_LIMIT_PER_USER, value: "60" }
+      - { key: GENIE_DAILY_LIMIT_TOTAL, value: "600" }
+      # PUBLIC_BASE_URL is taken from Render's own RENDER_EXTERNAL_URL

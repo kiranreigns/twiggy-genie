@@ -19,7 +19,7 @@ export type AppContext = {
 };
 
 export async function createContext(config: Config): Promise<AppContext> {
-  const { db, client } = createDb(config.DATABASE_URL);
+  const { db, client } = createDb(config.DATABASE_URL, { max: config.DB_POOL_MAX });
   const catalogue = new Catalogue(db, { enforceOpenHours: config.ENFORCE_OPEN_HOURS });
   await catalogue.load();
   const users = new UserService(db);
