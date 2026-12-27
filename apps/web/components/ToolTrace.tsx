@@ -22,7 +22,7 @@ const STOPPED: Record<string, string> = {
 };
 export type Step = { id: string; name: string; state: string; input: unknown; output?: any; errorText?: string };
 
-/** Readable trace of every tool call (G1). Each step opens to show exactly what was sent and returned. */
+/** Readable trace of every tool call. Each step opens to show exactly what was sent and returned. */
 export function ToolTrace({ steps }: { steps: Step[] }) {
   return <ol className="my-2 space-y-0.5">{steps.map((s) => <Row key={s.id} s={s} />)}</ol>;
 }

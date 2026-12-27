@@ -1,5 +1,5 @@
 /**
- * M6 — end-to-end evals for Genie.
+ * End-to-end evals for Genie.
  *
  * For each sample intent: mint a fresh user via POST /api/eval/token, run the real Genie agent (same package
  * the web app uses) against the real MCP server, drive the conversation with a scripted user, then score

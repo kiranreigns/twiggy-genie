@@ -154,7 +154,7 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext) {
     return commerce.cancelOrder(u.id, CancelOrderInput.parse({ order_id: (req.params as { id: string }).id, reason }).order_id, reason);
   });
 
-  // ---------------- live order events (SSE, G3) ----------------
+  // ---------------- live order events (SSE) ----------------
   app.get("/api/events", async (req, reply) => {
     const u = await user(req);
     const { order_id } = z.object({ order_id: z.string().max(100).optional() }).parse(req.query);

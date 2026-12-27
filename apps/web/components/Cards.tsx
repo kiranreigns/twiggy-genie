@@ -52,7 +52,7 @@ const ROUTE = "M34 74C90 74 86 28 150 28S214 78 276 78 330 40 386 40";
 const done = (s: string) => s === "DELIVERED" || s === "CANCELLED";
 const along = (o: Order) => (o.status === "OUT_FOR_DELIVERY" ? 0.4 + 0.5 * (1 - Math.min(1, o.eta_remaining_min / Math.max(1, o.eta_min))) : [0, 0.05, 0.12, 0.4, 1][STEPS.indexOf(o.status)] ?? 0);
 
-/** Order card that follows live status over SSE (G3). The scooter's position on the route is the progress bar. */
+/** Order card that follows live status over SSE. The scooter's position on the route is the progress bar. */
 export function LiveOrderCard({ initial, locked, onReorder }: { initial: Order; locked: boolean; onReorder: (o: Order) => void }) {
   const [o, setO] = useState(initial);
   const [ask, setAsk] = useState(false);

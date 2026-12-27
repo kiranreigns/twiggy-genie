@@ -34,7 +34,7 @@ To run the API and Postgres together in Docker: `docker compose --profile full u
 |---|---|
 | `npm test` | Unit tests: diet and allergen matrix, ETA, opening hours, order state machine, injection detector, search, guard parsing |
 | `npm run test:integration` | End-to-end MCP tests with the official MCP client. Needs the server running. |
-| `npm run eval` | M6 evals: runs the sample intents end to end (about a minute) |
+| `npm run eval` | Runs the sample intents end to end (about a minute) |
 | `npm run eval:scenarios` | Multi-turn and adversarial agent scenarios |
 | `npm run chat -- --diet veg --city Bengaluru --allergens peanut` | Terminal chat with Genie |
 
@@ -118,7 +118,7 @@ travel_minutes = ceil(haversine_km / 25 km/h × 60) + 3 min handoff
 
 ---
 
-## Guardrails: enforced in code, not only in the prompt (M5)
+## Guardrails: enforced in code, not only in the prompt
 
 | Rule | Where it is enforced |
 |---|---|
@@ -142,7 +142,7 @@ travel_minutes = ceil(haversine_km / 25 km/h × 60) + 3 min handoff
 
 ---
 
-## Genie agent (M4)
+## Genie agent
 
 **Engine:**
 - AI SDK v7 `streamText` with OpenAI. The model is set by `OPENAI_MODEL` and defaults to `gpt-4.1-mini`.
@@ -154,14 +154,14 @@ travel_minutes = ceil(haversine_km / 25 km/h × 60) + 3 min handoff
 - **Preview before ordering.** If a turn changes the cart, code guarantees it ends with a valid preview (or says why it can't). Every ordering flow ends with a preview card and "Reply **yes** to place the order".
 
 **In the web UI:**
-- **Streaming tool trace (G1).** Each tool call appears as a collapsible card with its inputs and outputs. Actions stopped by a guard show 🛡️.
-- **Preference memory (G2).** Favourites from past orders are fed in, so Genie can ask "your usual from …?".
-- **Live tracking in the chat (G3).** The order card subscribes to SSE and moves through the stages by itself.
+- **Streaming tool trace.** Each tool call appears as a collapsible card with its inputs and outputs. Actions stopped by a guard show 🛡️.
+- **Preference memory.** Favourites from past orders are fed in, so Genie can ask "your usual from …?".
+- **Live tracking in the chat.** The order card subscribes to SSE and moves through the stages by itself.
 - **Bonus:** Hinglish, voice input (recorded in the browser and transcribed by OpenAI, so it does not depend on browser speech support), spoken replies (Web Speech API, `en-IN`), and meal suggestions based on the time of day.
 
 ---
 
-## Evals (M6)
+## Evals
 
 `npm run eval` runs the sample intents from `data/intents.json` end to end. The server must be running and `OPENAI_API_KEY` must be set. Options: `--limit 40`, `--ids 1,5,6`, `--workers 8` and `--model gpt-4.1-mini`. Conversations run in separate worker processes, one at a time each, so latency reflects a single user.
 
