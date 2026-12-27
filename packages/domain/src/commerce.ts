@@ -1,9 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { DB } from "@twiggy/db";
 import { tables } from "@twiggy/db";
 import {
   DomainError, HIGH_VALUE_THRESHOLD, type CartView, type Diet, type OrderStatus, type OrderView, type PreviewOrderOutput,
+  type CartPlate, MAX_RESTAURANTS_PER_CART,
   type ReorderResult, type SwapOptions,
 } from "@twiggy/contracts";
 import { baseName, type Catalogue, Viewer } from "./catalogue";
@@ -47,7 +48,25 @@ export class CommerceService {
     return tx.select().from(cartItems).where(eq(cartItems.userId, userId)).orderBy(asc(cartItems.addedAt));
   }
 
-  private buildCartView(restaurantId: string | null, lines: { dishId: string; quantity: number }[], v: Viewer): CartView {
+  private restaurantOf = (l: { dishId: string }) => this.catalogue.dish(l.dishId)!.restaurantId;
+
+  /** The main order plus any others waiting. If the main one is empty, the oldest waiting order takes its place. */
+  private buildCartView(active: string | null, lines: { dishId: string; quantity: number }[], v: Viewer): CartView {
+    const ids = [...new Set(lines.map(this.restaurantOf))];
+    const main = active && ids.includes(active) ? active : (ids[0] ?? null);
+    const plate = (id: string | null) => this.buildPlate(id, lines.filter((l) => this.restaurantOf(l) === id), v);
+    return { ...plate(main), other_orders: ids.filter((id) => id !== main).map(plate) };
+  }
+
+  /** Points the cart at its main restaurant after any change, and bumps its version. */
+  private async touchCart(tx: Tx, userId: string, wanted: string | null, lines: { dishId: string }[]): Promise<string | null> {
+    const ids = lines.map(this.restaurantOf);
+    const restaurantId = wanted && ids.includes(wanted) ? wanted : (ids[0] ?? null);
+    await tx.update(carts).set({ restaurantId, version: sql`${carts.version} + 1`, updatedAt: new Date() }).where(eq(carts.userId, userId));
+    return restaurantId;
+  }
+
+  private buildPlate(restaurantId: string | null, lines: { dishId: string; quantity: number }[], v: Viewer): CartPlate {
     const r = restaurantId ? this.catalogue.restaurant(restaurantId) : undefined;
     const items = lines.map((l) => {
       const d = this.catalogue.dish(l.dishId)!;
@@ -109,7 +128,7 @@ export class CommerceService {
    */
   async addToCart(
     userId: string,
-    input: { dish_id: string; quantity?: number; replace_cart?: boolean; avoid_allergens?: string[] },
+    input: { dish_id: string; quantity?: number; replace_cart?: boolean; separate_order?: boolean; avoid_allergens?: string[] },
   ): Promise<CartView> {
     const qty = input.quantity ?? 1;
     const v = await this.viewer(userId);
@@ -119,8 +138,13 @@ export class CommerceService {
     return this.db.transaction(async (tx) => {
       const cart = await this.lockCart(tx, userId);
       const lines = await this.cartLines(tx, userId);
-      if (lines.length && cart.restaurantId && cart.restaurantId !== dish.restaurantId) {
-        if (!input.replace_cart) {
+      const plates = new Set(lines.map(this.restaurantOf));
+      if (plates.size && cart.restaurantId && !plates.has(dish.restaurantId)) {
+        if (input.separate_order && !input.replace_cart) {
+          if (plates.size >= MAX_RESTAURANTS_PER_CART) {
+            throw new DomainError("CART_RESTAURANT_MISMATCH", `NOT added: ${dish.name} from ${r.name}. The cart already holds orders from ${plates.size} restaurants, which is the most at one time. Place or remove one first.`);
+          }
+        } else if (!input.replace_cart) {
           const curName = this.catalogue.restaurant(cart.restaurantId)?.name ?? cart.restaurantId;
           const base = baseName(dish.name);
           const same = this.catalogue
@@ -134,12 +158,14 @@ export class CommerceService {
               (same.length
                 ? `${curName} sells it too: ${same.map((d) => `${d.name} [${d.id}, ₹${d.price}]`).join(", ")}. Add that one instead.`
                 : `${curName} doesn't sell ${base}, so these can't be in one order.`) +
-              " replace_cart=true empties the cart first; use it only if the user chose to drop those items.",
+              " separate_order=true keeps the cart and holds this as a second order with its own bill. replace_cart=true empties the cart first; use it only if the user chose to drop those items.",
             { dish_id: dish.id, dish: dish.name, restaurant: r.name, cart_restaurant: curName, same_dish_here: same.map((d) => d.id) },
           );
         }
-        await tx.delete(cartItems).where(eq(cartItems.userId, userId));
-        lines.length = 0;
+        if (input.replace_cart) {
+          await tx.delete(cartItems).where(eq(cartItems.userId, userId));
+          lines.length = 0;
+        }
       }
       const existing = lines.find((l) => l.dishId === dish.id);
       const newQty = Math.min(this.cfg.maxQtyPerLine, (existing?.quantity ?? 0) + qty);
@@ -147,8 +173,8 @@ export class CommerceService {
         .insert(cartItems)
         .values({ userId, dishId: dish.id, quantity: newQty })
         .onConflictDoUpdate({ target: [cartItems.userId, cartItems.dishId], set: { quantity: newQty } });
-      await tx.update(carts).set({ restaurantId: dish.restaurantId, version: sql`${carts.version} + 1`, updatedAt: new Date() }).where(eq(carts.userId, userId));
-      return this.buildCartView(dish.restaurantId, await this.cartLines(tx, userId), v);
+      const after = await this.cartLines(tx, userId);
+      return this.buildCartView(await this.touchCart(tx, userId, lines.length ? cart.restaurantId : dish.restaurantId, after), after, v);
     });
   }
 
@@ -167,27 +193,22 @@ export class CommerceService {
           .where(and(eq(cartItems.userId, userId), eq(cartItems.dishId, input.dish_id)));
       }
       const after = await this.cartLines(tx, userId);
-      await tx
-        .update(carts)
-        .set({ restaurantId: after.length ? cart.restaurantId : null, version: sql`${carts.version} + 1`, updatedAt: new Date() })
-        .where(eq(carts.userId, userId));
-      return this.buildCartView(after.length ? cart.restaurantId : null, after, v);
+      return this.buildCartView(await this.touchCart(tx, userId, cart.restaurantId, after), after, v);
     });
   }
 
   /** Rewrites the cart as exactly these lines, in this order. The caller holds the cart lock and has checked every dish. */
-  private async writeLines(tx: Tx, userId: string, lines: { dishId: string; quantity: number }[], v: Viewer): Promise<CartView> {
+  private async writeLines(tx: Tx, userId: string, lines: { dishId: string; quantity: number }[], v: Viewer, active: string | null = null): Promise<CartView> {
     const merged = new Map<string, number>();
     for (const l of lines) merged.set(l.dishId, Math.min(this.cfg.maxQtyPerLine, (merged.get(l.dishId) ?? 0) + l.quantity));
     const out = [...merged].map(([dishId, quantity]) => ({ dishId, quantity }));
-    const restaurants = new Set(out.map((l) => this.catalogue.dish(l.dishId)!.restaurantId));
-    if (restaurants.size > 1) throw new DomainError("CART_RESTAURANT_MISMATCH", "One order can only come from one restaurant");
-    const restaurantId = [...restaurants][0] ?? null;
+    if (new Set(out.map(this.restaurantOf)).size > MAX_RESTAURANTS_PER_CART) {
+      throw new DomainError("CART_RESTAURANT_MISMATCH", `A cart can hold orders from at most ${MAX_RESTAURANTS_PER_CART} restaurants`);
+    }
     await tx.delete(cartItems).where(eq(cartItems.userId, userId));
     const now = Date.now();
     if (out.length) await tx.insert(cartItems).values(out.map((l, i) => ({ userId, ...l, addedAt: new Date(now - out.length + i) })));
-    await tx.update(carts).set({ restaurantId, version: sql`${carts.version} + 1`, updatedAt: new Date() }).where(eq(carts.userId, userId));
-    return this.buildCartView(restaurantId, out, v);
+    return this.buildCartView(await this.touchCart(tx, userId, active, out), out, v);
   }
 
   async setCart(userId: string, items: { dish_id: string; quantity: number }[], avoid: string[] = []): Promise<CartView> {
@@ -223,13 +244,13 @@ export class CommerceService {
     const v = await this.viewer(userId);
     this.addable(v, toId, avoid);
     return this.db.transaction(async (tx) => {
-      await this.lockCart(tx, userId);
+      const cart = await this.lockCart(tx, userId);
       const lines = await this.cartLines(tx, userId);
       if (!lines.some((l) => l.dishId === fromId)) throw new DomainError("NOT_FOUND", `${fromId} is not in the cart`);
       if (this.catalogue.dish(fromId)!.restaurantId !== this.catalogue.dish(toId)!.restaurantId) {
         throw new DomainError("CART_RESTAURANT_MISMATCH", "A swap has to come from the same restaurant");
       }
-      return this.writeLines(tx, userId, lines.map((l) => ({ dishId: l.dishId === fromId ? toId : l.dishId, quantity: l.quantity })), v);
+      return this.writeLines(tx, userId, lines.map((l) => ({ dishId: l.dishId === fromId ? toId : l.dishId, quantity: l.quantity })), v, cart.restaurantId);
     });
   }
 
@@ -263,14 +284,17 @@ export class CommerceService {
     return { cart, skipped, price_changes };
   }
 
-  async clearCart(userId: string): Promise<CartView> {
+  /** Empties the whole cart, or only the order from one restaurant. */
+  async clearCart(userId: string, restaurantId?: string): Promise<CartView> {
     const v = await this.viewer(userId);
-    await this.db.transaction(async (tx) => {
-      await this.lockCart(tx, userId);
-      await tx.delete(cartItems).where(eq(cartItems.userId, userId));
-      await tx.update(carts).set({ restaurantId: null, version: sql`${carts.version} + 1`, updatedAt: new Date() }).where(eq(carts.userId, userId));
+    return this.db.transaction(async (tx) => {
+      const cart = await this.lockCart(tx, userId);
+      const lines = await this.cartLines(tx, userId);
+      const drop = lines.filter((l) => !restaurantId || this.restaurantOf(l) === restaurantId);
+      if (drop.length) await tx.delete(cartItems).where(and(eq(cartItems.userId, userId), inArray(cartItems.dishId, drop.map((l) => l.dishId))));
+      const after = lines.filter((l) => !drop.includes(l));
+      return this.buildCartView(await this.touchCart(tx, userId, cart.restaurantId, after), after, v);
     });
-    return this.buildCartView(null, [], v);
   }
 
   private cartHash(restaurantId: string | null, lines: { dishId: string; quantity: number }[]): string {
@@ -282,13 +306,14 @@ export class CommerceService {
   }
 
   // ---------------- preview / place ----------------
-  async previewOrder(userId: string): Promise<PreviewOrderOutput> {
+  async previewOrder(userId: string, restaurantId?: string): Promise<PreviewOrderOutput> {
     const v = await this.viewer(userId);
     const address = (await this.users.defaultAddress(userId))!;
     const [c] = await this.db.select().from(carts).where(eq(carts.userId, userId));
-    const lines = await this.cartLines(this.db, userId);
-    if (!c?.restaurantId || !lines.length) throw new DomainError("CART_EMPTY", "The cart is empty");
-    const r = this.catalogue.restaurant(c.restaurantId)!;
+    const target = restaurantId ?? c?.restaurantId;
+    const lines = (await this.cartLines(this.db, userId)).filter((l) => this.restaurantOf(l) === target);
+    if (!target || !lines.length) throw new DomainError("CART_EMPTY", restaurantId ? "Nothing in the cart is from that restaurant" : "The cart is empty");
+    const r = this.catalogue.restaurant(target)!;
     if (!this.catalogue.isOpenNow(r)) throw new DomainError("RESTAURANT_CLOSED", `${r.name} is closed and cannot take orders right now`);
     // Re-validate every line against the *current* profile (it may have changed since items were added).
     const avoid = effectiveAllergens(v.allergens);
@@ -300,12 +325,12 @@ export class CommerceService {
           `${d.name} in the cart is no longer safe for this profile (${reasons.join("; ")}). Remove it first.`);
       }
     }
-    const view = this.buildCartView(c.restaurantId, lines, v);
+    const view = this.buildPlate(r.id, lines, v);
     const id = `cnf_${randomBytes(16).toString("hex")}`;
     const expiresAt = new Date(Date.now() + this.cfg.previewTtlMs);
     const deliverTo = { label: address.label, line: address.line, city: address.city };
     await this.db.insert(orderPreviews).values({
-      id, userId, cartHash: this.cartHash(c.restaurantId, lines), restaurantId: c.restaurantId, addressId: address.id,
+      id, userId, cartHash: this.cartHash(r.id, lines), restaurantId: r.id, addressId: address.id,
       subtotal: view.subtotal, deliveryFee: view.delivery_fee, total: view.total, etaMin: view.eta_min ?? 0,
       needsHighValueAck: view.total > HIGH_VALUE_THRESHOLD, snapshot: { items: view.items, deliver_to: deliverTo }, expiresAt,
     });
@@ -333,8 +358,10 @@ export class CommerceService {
       if (p.expiresAt.getTime() < Date.now()) throw new DomainError("CONFIRMATION_EXPIRED", "This confirmation expired. Call preview_order again and re-confirm with the user.");
       await this.lockCart(tx, userId);
       const [c] = await tx.select().from(carts).where(eq(carts.userId, userId));
-      const lines = await this.cartLines(tx, userId);
-      if (!lines.length || this.cartHash(c?.restaurantId ?? null, lines) !== p.cartHash) {
+      // Only this restaurant's part of the cart matters: another order waiting beside it neither blocks nor joins this one.
+      const all = await this.cartLines(tx, userId);
+      const lines = all.filter((l) => this.restaurantOf(l) === p.restaurantId);
+      if (!lines.length || this.cartHash(p.restaurantId, lines) !== p.cartHash) {
         throw new DomainError("CART_CHANGED", "The cart changed after the preview. Call preview_order again and re-confirm with the user.");
       }
       const r = this.catalogue.restaurant(p.restaurantId)!;
@@ -356,8 +383,8 @@ export class CommerceService {
       );
       await tx.insert(orderEvents).values({ orderId: id, status: "PLACED" });
       await tx.update(orderPreviews).set({ usedAt: new Date() }).where(eq(orderPreviews.id, p.id));
-      await tx.delete(cartItems).where(eq(cartItems.userId, userId));
-      await tx.update(carts).set({ restaurantId: null, version: sql`${carts.version} + 1`, updatedAt: new Date() }).where(eq(carts.userId, userId));
+      await tx.delete(cartItems).where(and(eq(cartItems.userId, userId), inArray(cartItems.dishId, lines.map((l) => l.dishId))));
+      await this.touchCart(tx, userId, c?.restaurantId ?? null, all.filter((l) => !lines.includes(l)));
       await notifyOrder(tx, { order_id: id, user_id: userId, status: "PLACED" });
       return id;
     });

@@ -236,7 +236,8 @@ describe("plate controls over REST: swap, undo, reorder", () => {
     const code = async (items: unknown) => (await go("PUT", "/api/cart", { items })).body.error.code;
     expect(await code([{ dish_id: bad!.id, quantity: 1 }])).toBe("DIET_VIOLATION");
     expect(await code([{ dish_id: shut!.id, quantity: 1 }])).toBe("RESTAURANT_CLOSED");
-    expect(await code([{ dish_id: "D0001", quantity: 1 }, { dish_id: "D2106", quantity: 1 }])).toBe("CART_RESTAURANT_MISMATCH");
+    const spread = await db.execute<{ id: string }>(sql`select distinct on (r.id) d.id from dishes d join restaurants r on r.id = d.restaurant_id where r.city = 'Bengaluru' and r.is_open and d.veg_type = 'veg' order by r.id limit 4`);
+    expect(await code(spread.map((d) => ({ dish_id: d.id, quantity: 1 })))).toBe("CART_RESTAURANT_MISMATCH"); // at most three
     expect((await go("PUT", "/api/cart", { items: [{ dish_id: "D0001", quantity: 21 }] })).status).toBe(400);
     expect(lines((await go("GET", "/api/cart")).body)).toEqual([["D0001", 1]]);
   });
@@ -271,5 +272,54 @@ describe("plate controls over REST: swap, undo, reorder", () => {
     const ids = [...o.milder, ...o.cheaper, ...o.faster].map((d: any) => d.dish_id);
     const menu = (await go("GET", "/api/restaurants/R043/menu")).body.dishes;
     expect(menu.filter((d: any) => ids.includes(d.id) && d.allergens.includes("dairy"))).toEqual([]);
+  });
+});
+
+describe("orders from several restaurants", () => {
+  const VADA = "D2106", RASMALAI = "D0769"; // Sweet Corner 85 (R085) and Biryani Express 31 (R031)
+  const start = async (profile: object = { diet: "veg", city: "Bengaluru" }) => {
+    const m = await mcp(await token(profile));
+    clients.push(m.c);
+    return m.call;
+  };
+
+  it("keeps two orders side by side, each with its own bill, and one never blocks or joins the other", async () => {
+    const call = await start();
+    await call("add_to_cart", { dish_id: VADA });
+    expect((await call("add_to_cart", { dish_id: RASMALAI })).error?.code).toBe("CART_RESTAURANT_MISMATCH"); // unchanged by default
+    const cart = (await call("add_to_cart", { dish_id: RASMALAI, quantity: 2, separate_order: true })).data;
+    expect([cart.restaurant.id, cart.other_orders.map((o: any) => o.restaurant.id)]).toEqual(["R085", ["R031"]]);
+    const a = (await call("preview_order")).data, b = (await call("preview_order", { restaurant_id: "R031" })).data;
+    expect([a.restaurant.id, b.restaurant.id]).toEqual(["R085", "R031"]);
+    expect(b.total).toBe(cart.other_orders[0].total);
+    // Changing one order spoils only its own bill.
+    await call("update_cart_item", { dish_id: RASMALAI, quantity: 1 });
+    expect((await call("place_order", { confirmation_id: b.confirmation_id })).error?.code).toBe("CART_CHANGED");
+    const first = (await call("place_order", { confirmation_id: a.confirmation_id })).data;
+    expect(first.items.map((i: any) => i.dish_id)).toEqual([VADA]);
+    const rest = (await call("view_cart")).data;
+    expect([rest.restaurant.id, rest.items[0].dish_id, rest.other_orders]).toEqual(["R031", RASMALAI, []]);
+    const again = (await call("preview_order")).data;
+    expect((await call("place_order", { confirmation_id: again.confirmation_id })).data.status).toBe("PLACED");
+    expect((await call("view_cart")).data.item_count).toBe(0);
+  });
+
+  it("applies every safety rule to the second order too, including allergies said only in this call", async () => {
+    const call = await start({ diet: "veg", city: "Bengaluru" });
+    await call("add_to_cart", { dish_id: VADA });
+    expect((await call("add_to_cart", { dish_id: RASMALAI, separate_order: true, avoid_allergens: ["dairy"] })).error?.code).toBe("ALLERGEN_CONFLICT");
+    expect((await call("add_to_cart", { dish_id: RASMALAI, replace_cart: true, avoid_allergens: ["milk"] })).error?.code).toBe("ALLERGEN_CONFLICT");
+    expect((await call("view_cart")).data.other_orders).toEqual([]);
+  });
+
+  it("replace_cart drops every order, and the main order's place is taken by the next one when it empties", async () => {
+    const call = await start();
+    await call("add_to_cart", { dish_id: VADA });
+    await call("add_to_cart", { dish_id: RASMALAI, separate_order: true });
+    const moved = (await call("update_cart_item", { dish_id: VADA, quantity: 0 })).data;
+    expect([moved.restaurant.id, moved.other_orders]).toEqual(["R031", []]);
+    await call("add_to_cart", { dish_id: VADA, separate_order: true });
+    const only = (await call("add_to_cart", { dish_id: "D0001", replace_cart: true })).data;
+    expect([only.items.length, only.other_orders]).toEqual([1, []]);
   });
 });

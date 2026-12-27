@@ -5,7 +5,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import {
   AddToCartInput, CancelOrderInput, CartView, DomainError, GetMenuInput, GetMenuOutput, HIGH_VALUE_THRESHOLD,
-  OrderHistoryInput, OrderHistoryOutput, OrderView, PlaceOrderInput, PreviewOrderOutput, Profile, SearchRestaurantsInput,
+  OrderHistoryInput, OrderHistoryOutput, OrderView, PlaceOrderInput, PreviewOrderInput, PreviewOrderOutput, Profile, SearchRestaurantsInput,
   SearchRestaurantsOutput, TrackOrderInput, UpdateCartItemInput,
 } from "@twiggy/contracts";
 import type { User } from "@twiggy/domain";
@@ -37,6 +37,9 @@ function fail(e: unknown): CallToolResult {
 }
 
 /** Builds a fresh MCP server bound to one authenticated user (stateless Streamable HTTP). */
+const cartLine = (o: z.output<typeof CartView>) =>
+  [o, ...o.other_orders].map((p, i) => `${i ? `Waiting, ${p.restaurant?.name}` : "Cart"}: ${p.item_count} item(s), total ₹${p.total}.`).join(" ");
+
 export function buildMcpServer(ctx: AppContext, user: User, log: (o: object) => void): McpServer {
   const server = new McpServer({ name: "twiggy", version: "1.0.0" }, { instructions: MCP_INSTRUCTIONS });
   const { commerce, catalogue } = ctx;
@@ -100,11 +103,11 @@ export function buildMcpServer(ctx: AppContext, user: User, log: (o: object) => 
     {
       title: "Add a dish to the cart",
       description:
-        "Add a dish (by id) to the user's cart. Rejected if it breaks the user's diet, contains one of their allergens (profile or avoid_allergens), the restaurant is closed, or the cart holds another restaurant's items (pass replace_cart=true only after the user agrees).",
+        "Add a dish (by id) to the user's cart. Rejected if it breaks the user's diet, contains one of their allergens (profile or avoid_allergens), the restaurant is closed, or the cart holds another restaurant's items. One order comes from one restaurant: pass separate_order=true to keep both as two orders with separate bills, or replace_cart=true only after the user agrees to drop what is there.",
       input: AddToCartInput, output: CartView,
     },
     (u, input) => commerce.addToCart(u.id, input),
-    (o) => `Cart: ${o.item_count} item(s), total ₹${o.total}.`,
+    cartLine,
   );
 
   tool(
@@ -115,14 +118,14 @@ export function buildMcpServer(ctx: AppContext, user: User, log: (o: object) => 
       input: UpdateCartItemInput, output: CartView,
     },
     (u, input) => commerce.updateCartItem(u.id, input),
-    (o) => `Cart: ${o.item_count} item(s), total ₹${o.total}.`,
+    cartLine,
   );
 
   tool(
     "view_cart",
-    { title: "View the cart", description: "Current cart with items, totals and ETA.", input: z.object({}), output: CartView, readOnly: true },
+    { title: "View the cart", description: "Current cart with items, totals and ETA. other_orders lists further orders waiting from other restaurants.", input: z.object({}), output: CartView, readOnly: true },
     (u) => commerce.viewCart(u.id),
-    (o) => `Cart: ${o.item_count} item(s), total ₹${o.total}.`,
+    cartLine,
   );
 
   tool(
@@ -131,9 +134,9 @@ export function buildMcpServer(ctx: AppContext, user: User, log: (o: object) => 
       title: "Preview the order",
       description:
         `Validate the cart and return an order preview with a confirmation_id (expires in a few minutes). Show the items, total, ETA and address to the user and ask for an explicit yes before calling place_order. If requires_high_value_ack is true (total above ₹${HIGH_VALUE_THRESHOLD}), the user must confirm the amount a second time.`,
-      input: z.object({}), output: PreviewOrderOutput,
+      input: PreviewOrderInput, output: PreviewOrderOutput,
     },
-    (u) => commerce.previewOrder(u.id),
+    (u, input) => commerce.previewOrder(u.id, input.restaurant_id),
     (o) => `Preview ₹${o.total}, ETA ${o.eta_min} min, confirmation_id ${o.confirmation_id}. Ask the user to confirm.`,
   );
 

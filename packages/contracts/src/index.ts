@@ -172,6 +172,7 @@ export const AddToCartInput = z.object({
   dish_id: z.string().regex(/^D\d{4}$/).describe("Dish id like D0001"),
   quantity: z.number().int().min(1).max(20).default(1),
   replace_cart: z.boolean().optional().describe("Empty the cart first if it holds items from another restaurant"),
+  separate_order: z.boolean().optional().describe("Keep what is in the cart and hold this dish as a second order from its own restaurant, with its own bill and confirmation"),
   avoid_allergens: z.array(z.string()).max(20).optional().describe("Extra allergens the user mentioned in this conversation"),
 });
 export type AddToCartInput = z.input<typeof AddToCartInput>;
@@ -200,7 +201,8 @@ export const CartLine = z.object({
   spice_level: z.number(),
   allergens: z.array(z.string()),
 });
-export const CartView = z.object({
+/** Everything on order from one restaurant. One plate becomes one bill and one order. */
+export const CartPlate = z.object({
   restaurant: z.object({ id: z.string(), name: z.string(), is_open: z.boolean() }).nullable(),
   items: z.array(CartLine),
   item_count: z.number(),
@@ -209,12 +211,21 @@ export const CartView = z.object({
   total: z.number(),
   eta_min: z.number().nullable(),
 });
+export type CartPlate = z.infer<typeof CartPlate>;
+export const CartView = CartPlate.extend({
+  other_orders: z.array(CartPlate).describe("Further orders waiting from other restaurants. Each needs its own preview_order(restaurant_id) and confirmation"),
+});
 export type CartView = z.infer<typeof CartView>;
 export type ReorderResult = {
   cart: CartView;
   skipped: { name: string; reason: string }[];
   price_changes: { name: string; was: number; now: number }[];
 };
+
+export const PreviewOrderInput = z.object({
+  restaurant_id: z.string().regex(/^R\d{3}$/).optional().describe("Which order to preview when the cart holds several restaurants. Defaults to the main one"),
+});
+export const MAX_RESTAURANTS_PER_CART = 3;
 
 export const PreviewOrderOutput = z.object({
   confirmation_id: z.string().describe("Pass to place_order after the user explicitly says yes"),

@@ -3,7 +3,7 @@ import { tables } from "@twiggy/db";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
-  AddToCartInput, CancelOrderInput, DomainError, EvalTokenInput, LoginInput, PlaceOrderInput, ProfileUpdate,
+  AddToCartInput, CancelOrderInput, DomainError, EvalTokenInput, LoginInput, PlaceOrderInput, PreviewOrderInput, ProfileUpdate,
   SearchRestaurantsInput, SetCartInput, SwapItemInput, SignupInput, UpdateCartItemInput,
 } from "@twiggy/contracts";
 import { issueSession, requireUser, SESSION_COOKIE } from "./auth";
@@ -127,10 +127,13 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext) {
     const u = await user(req);
     return commerce.swapItem(u.id, dishParam.parse(req.params).dishId, SwapItemInput.parse(req.body).to, await chatAvoid(u.id));
   });
-  app.delete("/api/cart", async (req) => commerce.clearCart((await user(req)).id));
+  app.delete("/api/cart", async (req) => {
+    const u = await user(req);
+    return commerce.clearCart(u.id, PreviewOrderInput.parse(req.query).restaurant_id);
+  });
 
   // ---------------- orders ----------------
-  app.post("/api/orders/preview", async (req) => commerce.previewOrder((await user(req)).id));
+  app.post("/api/orders/preview", async (req) => commerce.previewOrder((await user(req)).id, PreviewOrderInput.parse(req.body ?? {}).restaurant_id));
   app.post("/api/orders", async (req) => {
     const u = await user(req);
     const body = PlaceOrderInput.parse({ ...(req.body as object), idempotency_key: (req.headers["idempotency-key"] as string) ?? (req.body as { idempotency_key?: string })?.idempotency_key });
