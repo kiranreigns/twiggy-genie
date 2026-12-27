@@ -4,7 +4,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
   AddToCartInput, CancelOrderInput, DomainError, EvalTokenInput, LoginInput, PlaceOrderInput, ProfileUpdate,
-  SearchRestaurantsInput, SignupInput, UpdateCartItemInput,
+  SearchRestaurantsInput, SetCartInput, SwapItemInput, SignupInput, UpdateCartItemInput,
 } from "@twiggy/contracts";
 import { issueSession, requireUser, SESSION_COOKIE } from "./auth";
 import type { AppContext, OrderEventMsg } from "./context";
@@ -107,6 +107,26 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext) {
     const body = z.object({ quantity: z.number().int().min(0).max(20) }).parse(req.body);
     return commerce.updateCartItem((await user(req)).id, UpdateCartItemInput.parse({ dish_id: dishId, ...body }));
   });
+  /** Allergies the user mentioned in chat ("no peanuts today") bind the buttons in the app too. Read here, never taken from the client. */
+  const chatAvoid = async (userId: string): Promise<string[]> => {
+    const { conversations } = tables;
+    const [c] = await ctx.db.select({ state: conversations.state }).from(conversations).where(eq(conversations.userId, userId)).orderBy(desc(conversations.updatedAt)).limit(1);
+    const parsed = z.object({ genie: z.object({ constraints: z.object({ avoid_allergens: z.array(z.string()) }) }) }).safeParse(c?.state);
+    return parsed.success ? parsed.data.genie.constraints.avoid_allergens : [];
+  };
+  const dishParam = z.object({ dishId: z.string().regex(/^D\d{4}$/) });
+  app.put("/api/cart", async (req) => {
+    const u = await user(req);
+    return commerce.setCart(u.id, SetCartInput.parse(req.body).items, await chatAvoid(u.id));
+  });
+  app.get("/api/cart/items/:dishId/swaps", async (req) => {
+    const u = await user(req);
+    return commerce.swapOptions(u.id, dishParam.parse(req.params).dishId, await chatAvoid(u.id));
+  });
+  app.post("/api/cart/items/:dishId/swap", async (req) => {
+    const u = await user(req);
+    return commerce.swapItem(u.id, dishParam.parse(req.params).dishId, SwapItemInput.parse(req.body).to, await chatAvoid(u.id));
+  });
   app.delete("/api/cart", async (req) => commerce.clearCart((await user(req)).id));
 
   // ---------------- orders ----------------
@@ -118,6 +138,11 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext) {
   });
   app.get("/api/orders", async (req) => commerce.orderHistory((await user(req)).id, 20));
   app.get("/api/orders/:id", async (req) => commerce.getOrder((await user(req)).id, (req.params as { id: string }).id));
+  /** Fills the cart from a past order. It never places one: the user still reviews a fresh bill. */
+  app.post("/api/orders/:id/reorder", async (req) => {
+    const u = await user(req);
+    return commerce.reorder(u.id, (req.params as { id: string }).id, await chatAvoid(u.id));
+  });
   app.post("/api/orders/:id/cancel", async (req) => {
     const u = await user(req);
     const { reason } = z.object({ reason: z.string().max(300).optional() }).parse(req.body ?? {});

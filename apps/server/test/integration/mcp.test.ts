@@ -187,3 +187,89 @@ describe("guardrails in code", () => {
     }
   });
 });
+
+describe("plate controls over REST: swap, undo, reorder", () => {
+  const rest = (tok: string) => async (method: string, path: string, body?: unknown) => {
+    const r = await fetch(`${BASE}${path}`, { method, headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" }, ...(method === "GET" ? {} : { body: JSON.stringify(body ?? {}) }) });
+    return { status: r.status, body: (await r.json()) as any };
+  };
+  const lines = (c: any) => c.items.map((i: any) => [i.dish_id, i.quantity]);
+  const buy = async (go: ReturnType<typeof rest>) => {
+    const p = await go("POST", "/api/orders/preview");
+    return (await go("POST", "/api/orders", { confirmation_id: p.body.confirmation_id })).body;
+  };
+
+  it("offers only safe dishes from the same restaurant, and keeps place and quantity when swapping", async () => {
+    const go = rest(await token({ diet: "veg", allergens: ["dairy"], city: "Bengaluru" }));
+    const menu = (await go("GET", "/api/restaurants/R085/menu")).body.dishes;
+    const spicy = [...menu].sort((a, b) => b.spice_level - a.spice_level || b.price - a.price);
+    const [a, b] = [spicy[0], spicy[1]];
+    await go("PUT", "/api/cart", { items: [{ dish_id: a.id, quantity: 3 }, { dish_id: b.id, quantity: 1 }] });
+    const o = (await go("GET", `/api/cart/items/${a.id}/swaps`)).body;
+    expect(o.milder.length).toBeGreaterThan(0);
+    const safe = new Set(menu.map((d: any) => d.id));
+    for (const d of [...o.milder, ...o.cheaper, ...o.faster]) { expect(safe.has(d.dish_id)).toBe(true); expect([a.id, b.id]).not.toContain(d.dish_id); }
+    expect(o.milder.every((d: any) => d.spice_level < a.spice_level)).toBe(true);
+    expect(o.cheaper.every((d: any) => d.price < a.price)).toBe(true);
+    const c = await go("POST", `/api/cart/items/${a.id}/swap`, { to: o.milder[0].dish_id });
+    expect(lines(c.body)).toEqual([[o.milder[0].dish_id, 3], [b.id, 1]]);
+    expect(lines((await go("GET", "/api/cart")).body)).toEqual(lines(c.body));
+    expect((await go("POST", `/api/cart/items/${b.id}/swap`, { to: "D0001" })).body.error.code).toBe("CART_RESTAURANT_MISMATCH");
+  });
+
+  it("undo restores the exact plate, so an open bill is valid again", async () => {
+    const go = rest(await token({ diet: "veg", city: "Bengaluru" }));
+    const items = [{ dish_id: "D0001", quantity: 2 }];
+    await go("PUT", "/api/cart", { items });
+    const bill = (await go("POST", "/api/orders/preview")).body;
+    await go("DELETE", "/api/cart");
+    expect((await go("POST", "/api/orders", { confirmation_id: bill.confirmation_id })).body.error.code).toBe("CART_CHANGED");
+    await go("PUT", "/api/cart", { items });
+    expect((await go("POST", "/api/orders", { confirmation_id: bill.confirmation_id })).body.status).toBe("PLACED");
+  });
+
+  it("cannot be used to get around diet, closed, one-restaurant or quantity rules, and a refusal changes nothing", async () => {
+    const go = rest(await token({ diet: "veg", city: "Bengaluru" }));
+    await go("PUT", "/api/cart", { items: [{ dish_id: "D0001", quantity: 1 }] });
+    const [bad] = await db.execute<{ id: string }>(sql`select d.id from dishes d join restaurants r on r.id = d.restaurant_id where r.city = 'Bengaluru' and r.is_open and d.veg_type = 'nonveg' limit 1`);
+    const [shut] = await db.execute<{ id: string }>(sql`select id from dishes where restaurant_id = 'R013' and veg_type = 'veg' limit 1`);
+    const code = async (items: unknown) => (await go("PUT", "/api/cart", { items })).body.error.code;
+    expect(await code([{ dish_id: bad!.id, quantity: 1 }])).toBe("DIET_VIOLATION");
+    expect(await code([{ dish_id: shut!.id, quantity: 1 }])).toBe("RESTAURANT_CLOSED");
+    expect(await code([{ dish_id: "D0001", quantity: 1 }, { dish_id: "D2106", quantity: 1 }])).toBe("CART_RESTAURANT_MISMATCH");
+    expect((await go("PUT", "/api/cart", { items: [{ dish_id: "D0001", quantity: 21 }] })).status).toBe(400);
+    expect(lines((await go("GET", "/api/cart")).body)).toEqual([["D0001", 1]]);
+  });
+
+  it("reorder rechecks the current profile, reports what it left out, and never places an order", async () => {
+    const tok = await token({ diet: "veg", city: "Bengaluru" });
+    const go = rest(tok);
+    const menu = (await go("GET", "/api/restaurants/R043/menu")).body.dishes;
+    const milk = menu.find((d: any) => d.allergens.includes("dairy")), plain = menu.find((d: any) => !d.allergens.includes("dairy"));
+    await go("PUT", "/api/cart", { items: [{ dish_id: milk.id, quantity: 1 }, { dish_id: plain.id, quantity: 2 }] });
+    const o = await buy(go);
+    const all = await go("POST", `/api/orders/${o.order_id}/reorder`);
+    expect(all.body.skipped).toEqual([]);
+    expect(all.body.cart.total).toBe(o.total);
+    expect((await go("PATCH", "/api/me", { allergens: ["dairy"] })).status).toBe(200);
+    const some = await go("POST", `/api/orders/${o.order_id}/reorder`);
+    expect(lines(some.body.cart)).toEqual([[plain.id, 2]]);
+    expect(some.body.skipped).toEqual([{ name: milk.name, reason: "contains dairy" }]);
+    expect((await go("GET", "/api/orders")).body.orders).toHaveLength(1);
+    // Somebody else's order is invisible.
+    expect((await rest(await token({ diet: "veg", city: "Bengaluru" }))("POST", `/api/orders/${o.order_id}/reorder`)).status).toBe(404);
+  });
+
+  it("allergies mentioned only in chat bind the buttons too", async () => {
+    const go = rest(await token({ diet: "veg", city: "Bengaluru" }));
+    const milk = (await go("GET", "/api/restaurants/R043/menu")).body.dishes.find((d: any) => d.allergens.includes("dairy"));
+    await go("PUT", "/api/cart", { items: [{ dish_id: milk.id, quantity: 1 }] });
+    const conv = (await go("POST", "/api/conversations")).body;
+    await go("PUT", `/api/conversations/${conv.id}`, { state: { genie: { constraints: { avoid_allergens: ["dairy"] } } }, messages: [] });
+    expect((await go("PUT", "/api/cart", { items: [{ dish_id: milk.id, quantity: 1 }] })).body.error.code).toBe("ALLERGEN_CONFLICT");
+    const o = (await go("GET", `/api/cart/items/${milk.id}/swaps`)).body;
+    const ids = [...o.milder, ...o.cheaper, ...o.faster].map((d: any) => d.dish_id);
+    const menu = (await go("GET", "/api/restaurants/R043/menu")).body.dishes;
+    expect(menu.filter((d: any) => ids.includes(d.id) && d.allergens.includes("dairy"))).toEqual([]);
+  });
+});

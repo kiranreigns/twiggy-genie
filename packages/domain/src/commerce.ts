@@ -4,8 +4,10 @@ import type { DB } from "@twiggy/db";
 import { tables } from "@twiggy/db";
 import {
   DomainError, HIGH_VALUE_THRESHOLD, type CartView, type Diet, type OrderStatus, type OrderView, type PreviewOrderOutput,
+  type ReorderResult, type SwapOptions,
 } from "@twiggy/contracts";
 import { baseName, type Catalogue, Viewer } from "./catalogue";
+import { similarity } from "./fuzzy";
 import { etaMinutes, haversineKm } from "./geo";
 import { effectiveAllergens, unsafeReasons } from "./policy";
 import { simulatedRemainingFraction } from "./simulator";
@@ -79,6 +81,28 @@ export class CommerceService {
     return this.buildCartView(c?.restaurantId ?? null, lines, v);
   }
 
+  /** The dish, if this user may order it right now; otherwise throws the reason. Every path into the cart goes through here. */
+  private addable(v: Viewer, dishId: string, extraAvoid: string[] = []) {
+    const dish = this.catalogue.dish(dishId);
+    if (!dish) throw new DomainError("NOT_FOUND", `Dish ${dishId} not found`);
+    const r = this.catalogue.restaurant(dish.restaurantId)!;
+    if (r.city !== v.location.city) {
+      throw new DomainError("NOT_FOUND", `${r.name} does not deliver to ${v.location.city}`);
+    }
+    if (!this.catalogue.isOpenNow(r)) {
+      throw new DomainError("RESTAURANT_CLOSED", `${r.name} is closed and cannot take orders right now`);
+    }
+    const avoid = effectiveAllergens(v.allergens, extraAvoid);
+    const reasons = unsafeReasons(v.diet, avoid, { veg_type: dish.vegType, jain_friendly: dish.jainFriendly, allergens: dish.allergens });
+    if (reasons.length) {
+      const allergen = reasons.some((x) => x.startsWith("contains"));
+      throw new DomainError(allergen ? "ALLERGEN_CONFLICT" : "DIET_VIOLATION", `Cannot add ${dish.name}: ${reasons.join("; ")}`, {
+        dish_id: dish.id, reasons,
+      });
+    }
+    return dish;
+  }
+
   /**
    * GUARDRAIL: diet + allergen + open checks happen here, in code, against the profile loaded from the DB.
    * No caller (LLM, MCP client, REST) can bypass them.
@@ -89,23 +113,8 @@ export class CommerceService {
   ): Promise<CartView> {
     const qty = input.quantity ?? 1;
     const v = await this.viewer(userId);
-    const dish = this.catalogue.dish(input.dish_id);
-    if (!dish) throw new DomainError("NOT_FOUND", `Dish ${input.dish_id} not found`);
+    const dish = this.addable(v, input.dish_id, input.avoid_allergens);
     const r = this.catalogue.restaurant(dish.restaurantId)!;
-    if (r.city !== v.location.city) {
-      throw new DomainError("NOT_FOUND", `${r.name} does not deliver to ${v.location.city}`);
-    }
-    if (!this.catalogue.isOpenNow(r)) {
-      throw new DomainError("RESTAURANT_CLOSED", `${r.name} is closed and cannot take orders right now`);
-    }
-    const avoid = effectiveAllergens(v.allergens, input.avoid_allergens ?? []);
-    const reasons = unsafeReasons(v.diet, avoid, { veg_type: dish.vegType, jain_friendly: dish.jainFriendly, allergens: dish.allergens });
-    if (reasons.length) {
-      const allergen = reasons.some((x) => x.startsWith("contains"));
-      throw new DomainError(allergen ? "ALLERGEN_CONFLICT" : "DIET_VIOLATION", `Cannot add ${dish.name}: ${reasons.join("; ")}`, {
-        dish_id: dish.id, reasons,
-      });
-    }
 
     return this.db.transaction(async (tx) => {
       const cart = await this.lockCart(tx, userId);
@@ -164,6 +173,94 @@ export class CommerceService {
         .where(eq(carts.userId, userId));
       return this.buildCartView(after.length ? cart.restaurantId : null, after, v);
     });
+  }
+
+  /** Rewrites the cart as exactly these lines, in this order. The caller holds the cart lock and has checked every dish. */
+  private async writeLines(tx: Tx, userId: string, lines: { dishId: string; quantity: number }[], v: Viewer): Promise<CartView> {
+    const merged = new Map<string, number>();
+    for (const l of lines) merged.set(l.dishId, Math.min(this.cfg.maxQtyPerLine, (merged.get(l.dishId) ?? 0) + l.quantity));
+    const out = [...merged].map(([dishId, quantity]) => ({ dishId, quantity }));
+    const restaurants = new Set(out.map((l) => this.catalogue.dish(l.dishId)!.restaurantId));
+    if (restaurants.size > 1) throw new DomainError("CART_RESTAURANT_MISMATCH", "One order can only come from one restaurant");
+    const restaurantId = [...restaurants][0] ?? null;
+    await tx.delete(cartItems).where(eq(cartItems.userId, userId));
+    const now = Date.now();
+    if (out.length) await tx.insert(cartItems).values(out.map((l, i) => ({ userId, ...l, addedAt: new Date(now - out.length + i) })));
+    await tx.update(carts).set({ restaurantId, version: sql`${carts.version} + 1`, updatedAt: new Date() }).where(eq(carts.userId, userId));
+    return this.buildCartView(restaurantId, out, v);
+  }
+
+  async setCart(userId: string, items: { dish_id: string; quantity: number }[], avoid: string[] = []): Promise<CartView> {
+    const v = await this.viewer(userId);
+    for (const i of items) this.addable(v, i.dish_id, avoid);
+    return this.db.transaction(async (tx) => {
+      await this.lockCart(tx, userId);
+      return this.writeLines(tx, userId, items.map((i) => ({ dishId: i.dish_id, quantity: i.quantity })), v);
+    });
+  }
+
+  /** Safe dishes from the same restaurant that are milder, cheaper or quicker than one in the cart, most alike first. */
+  async swapOptions(userId: string, dishId: string, avoid: string[] = []): Promise<SwapOptions> {
+    const v = await this.viewer(userId);
+    const lines = await this.cartLines(this.db, userId);
+    const from = lines.some((l) => l.dishId === dishId) ? this.catalogue.dish(dishId) : undefined;
+    if (!from) throw new DomainError("NOT_FOUND", `${dishId} is not in the cart`);
+    const alike = (name: string) => (baseName(name) === baseName(from.name) ? 1 : 0) + similarity(baseName(name), baseName(from.name));
+    const pool = this.catalogue
+      .menu(v, from.restaurantId, false, avoid)
+      .dishes.filter((d) => !lines.some((l) => l.dishId === d.id))
+      .map((d) => ({ dish_id: d.id, name: d.name, veg_type: d.veg_type, spice_level: d.spice_level, price: d.price, prep_minutes: d.prep_minutes, rating: d.rating }))
+      .sort((a, b) => alike(b.name) - alike(a.name) || b.rating - a.rating);
+    return {
+      milder: pool.filter((d) => d.spice_level < from.spiceLevel).slice(0, 4),
+      cheaper: pool.filter((d) => d.price < from.price).slice(0, 4),
+      faster: pool.filter((d) => d.prep_minutes < from.prepMinutes).slice(0, 4),
+    };
+  }
+
+  /** Trades one cart line for another dish from the same restaurant, keeping its place and quantity. */
+  async swapItem(userId: string, fromId: string, toId: string, avoid: string[] = []): Promise<CartView> {
+    const v = await this.viewer(userId);
+    this.addable(v, toId, avoid);
+    return this.db.transaction(async (tx) => {
+      await this.lockCart(tx, userId);
+      const lines = await this.cartLines(tx, userId);
+      if (!lines.some((l) => l.dishId === fromId)) throw new DomainError("NOT_FOUND", `${fromId} is not in the cart`);
+      if (this.catalogue.dish(fromId)!.restaurantId !== this.catalogue.dish(toId)!.restaurantId) {
+        throw new DomainError("CART_RESTAURANT_MISMATCH", "A swap has to come from the same restaurant");
+      }
+      return this.writeLines(tx, userId, lines.map((l) => ({ dishId: l.dishId === fromId ? toId : l.dishId, quantity: l.quantity })), v);
+    });
+  }
+
+  /**
+   * Puts a past order back in the cart. Prices, opening hours, diet and allergies are checked as of now; dishes that no longer
+   * pass are left out and reported. If none pass, the cart is left as it was. Nothing is ordered.
+   */
+  async reorder(userId: string, orderId: string, avoid: string[] = []): Promise<ReorderResult> {
+    const v = await this.viewer(userId);
+    const past = await this.getOrder(userId, orderId);
+    const keep: { dishId: string; quantity: number }[] = [];
+    const skipped: ReorderResult["skipped"] = [];
+    const price_changes: ReorderResult["price_changes"] = [];
+    let first: DomainError | undefined;
+    for (const i of past.items) {
+      try {
+        const d = this.addable(v, i.dish_id, avoid);
+        keep.push({ dishId: d.id, quantity: i.quantity });
+        if (d.price !== i.unit_price) price_changes.push({ name: d.name, was: i.unit_price, now: d.price });
+      } catch (e) {
+        if (!(e instanceof DomainError)) throw e;
+        first ??= e;
+        skipped.push({ name: i.name, reason: (e.details?.reasons as string[] | undefined)?.join("; ") ?? e.message });
+      }
+    }
+    if (!keep.length) throw first ?? new DomainError("CART_EMPTY", "That order has no dishes");
+    const cart = await this.db.transaction(async (tx) => {
+      await this.lockCart(tx, userId);
+      return this.writeLines(tx, userId, keep, v);
+    });
+    return { cart, skipped, price_changes };
   }
 
   async clearCart(userId: string): Promise<CartView> {

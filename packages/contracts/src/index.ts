@@ -181,6 +181,15 @@ export const UpdateCartItemInput = z.object({
   quantity: z.number().int().min(0).max(20).describe("New quantity; 0 removes the item"),
 });
 
+/** Replaces the whole cart in one step (used by undo). Every line goes through the same checks as add_to_cart. */
+export const SetCartInput = z.object({
+  items: z.array(z.object({ dish_id: z.string().regex(/^D\d{4}$/), quantity: z.number().int().min(1).max(20) })).max(50),
+});
+export const SwapItemInput = z.object({ to: z.string().regex(/^D\d{4}$/) });
+export const SWAP_GOALS = ["milder", "cheaper", "faster"] as const;
+export type SwapOption = { dish_id: string; name: string; veg_type: string; spice_level: number; price: number; prep_minutes: number; rating: number };
+export type SwapOptions = Record<(typeof SWAP_GOALS)[number], SwapOption[]>;
+
 export const CartLine = z.object({
   dish_id: z.string(),
   name: z.string(),
@@ -201,6 +210,11 @@ export const CartView = z.object({
   eta_min: z.number().nullable(),
 });
 export type CartView = z.infer<typeof CartView>;
+export type ReorderResult = {
+  cart: CartView;
+  skipped: { name: string; reason: string }[];
+  price_changes: { name: string; was: number; now: number }[];
+};
 
 export const PreviewOrderOutput = z.object({
   confirmation_id: z.string().describe("Pass to place_order after the user explicitly says yes"),
