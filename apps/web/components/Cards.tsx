@@ -85,7 +85,10 @@ export function LiveOrderCard({ initial, locked, onReorder }: { initial: Order; 
     at.current = to;
     const dur = secs(1.6);
     gsap.fromTo(".trail", { strokeDashoffset: 1 - from }, { ...FINE, strokeDashoffset: 1 - to, duration: dur, ease: "power2.inOut", overwrite: true });
-    gsap.fromTo(".scooter", { motionPath: { path: ".route", align: ".route", alignOrigin: [0.5, 0.85], start: from, end: from } }, { motionPath: { path: ".route", align: ".route", alignOrigin: [0.5, 0.85], start: from, end: to }, duration: dur, ease: "power2.inOut", overwrite: true });
+    // MotionPath looks selectors up in the whole page, so with two orders it would use the first card's road. Pass this card's own.
+    const road = root.current!.querySelector<SVGPathElement>(".route")!;
+    const ride = { path: road, align: road, alignOrigin: [0.5, 0.85] as [number, number], start: from };
+    gsap.fromTo(".scooter", { motionPath: { ...ride, end: from } }, { motionPath: { ...ride, end: to }, duration: dur, ease: "power2.inOut", overwrite: true });
   }, { dependencies: [o.status, to], scope: root });
   useGSAP(() => {
     if (o.status === "OUT_FOR_DELIVERY" && !reducedMotion()) gsap.to(".bump", { y: -2.5, duration: 0.18, repeat: -1, yoyo: true, ease: "sine.inOut" });
