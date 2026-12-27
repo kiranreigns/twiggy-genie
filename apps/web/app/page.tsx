@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { UIMessage } from "ai";
 import { Genie } from "@/components/Genie";
+import { Opening } from "@/components/Opening";
 import { j, type Profile } from "@/lib/types";
 
 export default function Home() {
@@ -13,6 +14,6 @@ export default function Home() {
       .then(([profile, conv]) => setData({ profile, conv }))
       .catch(() => router.push("/login"));
   }, [router]);
-  if (!data) return <p className="p-8 text-stone-400">Loading…</p>;
+  if (!data) return <Opening />;
   return <Genie profile={data.profile} conversationId={data.conv.id} initialMessages={data.conv.messages} initialLimit={data.conv.state?.genie?.constraints?.max_total ?? null} />;
 }
