@@ -11,7 +11,8 @@ export type SwapOptions = Record<"milder" | "cheaper" | "faster", SwapOption[]>;
 export type Profile = { user_id: string; name: string; email: string | null; diet: string; allergens: string[]; default_budget: number; address: { label: string; line: string; city: string } | null };
 
 export async function j<T>(path: string, init?: RequestInit): Promise<T> {
-  const r = await fetch(path, { ...init, headers: { "content-type": "application/json", ...(init?.headers ?? {}) } });
+  // The API rejects a request that is labelled JSON but has no body, such as a DELETE.
+  const r = await fetch(path, { ...init, headers: { ...(init?.body ? { "content-type": "application/json" } : {}), ...(init?.headers ?? {}) } });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(data?.error?.message ?? `HTTP ${r.status}`), { status: r.status, data });
   return data as T;
