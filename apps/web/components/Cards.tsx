@@ -2,7 +2,7 @@
 import { ArrowClockwise, HouseLine, MapPin, Moped, Storefront, Timer, WarningCircle } from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
 import { FINE, gsap, reducedMotion, secs, useGSAP } from "@/lib/gsap";
-import { j, type Cart, type Order, type Preview } from "@/lib/types";
+import { j, platesOf, type Cart, type Order, type Preview } from "@/lib/types";
 import { DishIcon } from "./DishArt";
 import { VegMark } from "./VegMark";
 
@@ -10,7 +10,7 @@ const sig = (items: { dish_id: string; quantity: number }[]) => items.map((i) =>
 const inr = (n: number) => `₹${n.toLocaleString("en-IN")}`;
 
 /** The bill. Its buttons say the same words a person would type, so the server-side confirmation rules still apply. */
-export function PreviewCard({ p, active, cart, onSay, onChange }: { p: Preview; active: boolean; cart: Cart | null; onSay: (t: string) => void; onChange: () => void }) {
+export function PreviewCard({ p, active, several, cart, onSay, onChange }: { p: Preview; active: boolean; /** Another bill is open too, so the button has to say which one it means. */ several: boolean; cart: Cart | null; onSay: (t: string) => void; onChange: () => void }) {
   const el = useRef<HTMLDivElement>(null);
   const [expired, setExpired] = useState(() => Date.parse(p.expires_at) <= Date.now());
   useEffect(() => {
@@ -23,7 +23,7 @@ export function PreviewCard({ p, active, cart, onSay, onChange }: { p: Preview; 
   useGSAP(() => {
     if (active) gsap.from(el.current, { clipPath: "inset(0 0 100% 0)", y: -10, duration: secs(0.55), ease: "power2.out", clearProps: "clipPath,transform" });
   }, []);
-  const stale = active && (expired || (cart !== null && sig(cart.items) !== sig(p.items)));
+  const stale = active && (expired || (cart !== null && sig(platesOf(cart).find((x) => x.restaurant!.id === p.restaurant.id)?.items ?? []) !== sig(p.items)));
   return (
     <div ref={el} className="bill my-3 max-w-md bg-haldi-soft px-5 pt-5">
       <p className="display text-xl">{p.restaurant.name}</p>
@@ -40,7 +40,7 @@ export function PreviewCard({ p, active, cart, onSay, onChange }: { p: Preview; 
       {active && (stale ? (
         <div className="mt-4"><p className="mb-2">{expired ? "This bill has expired." : "Your plate changed after this bill."}</p><button className="btn btn-rani" onClick={() => onSay("Show me the order preview")}>Get a new bill</button></div>
       ) : (
-        <div className="mt-4 flex flex-wrap gap-2"><button className="btn btn-rani" onClick={() => onSay("yes")}>Place order</button><button className="btn btn-line" onClick={onChange}>Change something</button></div>
+        <div className="mt-4 flex flex-wrap gap-2"><button className="btn btn-rani" onClick={() => onSay(several ? `Place the ${p.restaurant.name} order` : "yes")}>Place {several ? "this order" : "order"}</button><button className="btn btn-line" onClick={onChange}>Change something</button></div>
       ))}
     </div>
   );

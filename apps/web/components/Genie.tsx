@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import ReactMarkdown from "react-markdown";
 import { FINE, gsap, reducedMotion, secs, useGSAP } from "@/lib/gsap";
-import { j, type Cart, type Order, type Preview, type Profile } from "@/lib/types";
+import { j, platesOf, type Cart, type Order, type Preview, type Profile } from "@/lib/types";
 import { useCart } from "@/lib/cart";
 import { useVoice } from "@/lib/voice";
 import { DishShelf, LiveOrderCard, type Pick, PreviewCard } from "./Cards";
@@ -59,7 +59,7 @@ function layout(m: UIMessage) {
   const acted = out.some((b) => b.t === "preview" || b.t === "order");
   // The bill goes last, next to the composer: it is the thing to act on.
   out.sort((a, b) => Number(a.t === "preview") - Number(b.t === "preview"));
-  return { blocks: out, picks: acted ? [] : [...picks.values()].slice(0, 12), turn: (m.parts.find((p) => p.type === "data-turn") as any)?.data as { kind?: string; awaitingYes?: boolean } | undefined };
+  return { blocks: out, picks: acted ? [] : [...picks.values()].slice(0, 12), turn: (m.parts.find((p) => p.type === "data-turn") as any)?.data as { kind?: string; openBills?: string[] } | undefined };
 }
 
 function Message({ m, last, busy, isNew, cart, say, change, locked, onReorder }: { m: UIMessage; last: boolean; busy: boolean; isNew: boolean; cart: Cart | null; say: (t: string) => void; change: () => void; locked: boolean; onReorder: (o: Order) => void }) {
@@ -73,14 +73,18 @@ function Message({ m, last, busy, isNew, cart, say, change, locked, onReorder }:
   }
   const { blocks, picks, turn } = layout(m);
   const active = last && !busy;
+  const isOpen = (p: Preview) => active && (turn?.openBills?.includes(p.confirmation_id) ?? true);
+  const open = blocks.flatMap((b) => (b.t === "preview" && isOpen(b.data) ? [b.data] : []));
   return (
     <div ref={el}>
       {blocks.map((b, i) =>
         b.t === "text" ? <div key={i} className="prose-chat my-2 max-w-[65ch]"><ReactMarkdown>{b.text}</ReactMarkdown></div>
         : b.t === "steps" ? <ToolTrace key={i} steps={b.steps} />
-        : b.t === "preview" ? <PreviewCard key={i} p={b.data} active={active && turn?.awaitingYes !== false} cart={cart} onSay={say} onChange={change} />
+        : b.t === "preview" ? <PreviewCard key={i} p={b.data} active={isOpen(b.data)} several={open.length > 1} cart={cart} onSay={say} onChange={change} />
         : <LiveOrderCard key={i} initial={b.data} locked={locked} onReorder={onReorder} />)}
       {picks.length > 0 && !(last && busy) && <DishShelf picks={picks} disabled={!active} onAdd={(p) => say(`Add 1 ${p.name} from ${p.restaurant}`)} />}
+      {open.length > 1 && <button className="btn mt-1 bg-ink text-white hover:bg-ink/85" onClick={() => say(`Place ${open.length > 2 ? "all" : "both"} orders`)}>Place {open.length > 2 ? "all" : "both"}, ₹{open.reduce((s, p) => s + p.total, 0).toLocaleString("en-IN")}</button>}
+      {active && turn?.kind === "which_order" && <div className="mt-3 flex flex-wrap gap-2">{platesOf(cart).map((p) => <button key={p.restaurant!.id} className="btn btn-rani" onClick={() => say(p.restaurant!.name)}>{p.restaurant!.name}</button>)}<button className="btn btn-line" onClick={() => say(platesOf(cart).length > 2 ? "all" : "both")}>{platesOf(cart).length > 2 ? "All" : "Both"}</button></div>}
       {active && turn?.kind === "high_value_recheck" && <div className="mt-3 flex flex-wrap gap-2"><button className="btn btn-rani" onClick={() => say("yes")}>Yes, place it</button><button className="btn btn-line" onClick={change}>Change something</button></div>}
     </div>
   );
@@ -154,7 +158,7 @@ export function Genie({ profile, conversationId, initialMessages, initialLimit }
     onText: (text) => {
       // Anything waiting on a yes gets a look before it is sent, in case Genie misheard.
       const m = messages.at(-1);
-      const confirming = m?.role === "assistant" && m.parts.some((p) => p.type === "data-preview" || (p.type === "data-turn" && (p as any).data?.kind === "high_value_recheck"));
+      const confirming = m?.role === "assistant" && m.parts.some((p) => p.type === "data-preview" || (p.type === "data-turn" && ["high_value_recheck", "which_order"].includes((p as any).data?.kind)));
       if (!confirming && !input.trim() && !busy) return send(text);
       setInput((v) => (v.trim() ? `${v.trim()} ${text}` : text));
       if (confirming) voice.setNote("Check what Genie heard, then press send.");
@@ -223,7 +227,7 @@ export function Genie({ profile, conversationId, initialMessages, initialLimit }
         {!wide && !sheet && store.notice && <div className="px-4 pb-2"><NoticeBar key={store.notice.id} notice={store.notice} store={store} locked={locked} /></div>}
         {!wide && !!cart?.items.length && (
           <button onClick={() => setSheet("plate")} className="flex items-center justify-between bg-haldi px-5 py-3 text-left font-semibold">
-            <span>{cart.item_count} on your plate</span><span className="flex items-center gap-3"><Rupees value={cart.total} /><span className="underline decoration-2 underline-offset-4">View</span></span>
+            <span>{platesOf(cart).reduce((s, p) => s + p.item_count, 0)} on your plate{cart.other_orders.length > 0 && `, ${platesOf(cart).length} orders`}</span><span className="flex items-center gap-3"><Rupees value={platesOf(cart).reduce((s, p) => s + p.total, 0)} /><span className="underline decoration-2 underline-offset-4">View</span></span>
           </button>
         )}
         <form onSubmit={(e) => { e.preventDefault(); send(input); }} className="px-4 pt-2 pb-4 sm:px-8 sm:pb-6">

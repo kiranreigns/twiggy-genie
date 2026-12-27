@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useRef, useState } from "react";
-import { j, type Cart, type CartLine, type Order, type Reorder } from "./types";
+import { j, platesOf, type Cart, type CartLine, type Order, type Reorder } from "./types";
 
 type Lines = { dish_id: string; quantity: number }[];
 export type Notice = { id: number; text: string; undo?: Lines; /** Stays until the next action, because it says something the user should read. */ stay?: boolean };
@@ -41,7 +41,7 @@ export function useCart() {
       setSaving(false);
     }
   }
-  const before = () => lines(cart?.items ?? []);
+  const before = () => lines(platesOf(cart).flatMap((p) => p.items));
   const send = (path: string, method: string, body: unknown = {}) => () => j<Cart>(path, { method, body: JSON.stringify(body) });
 
   return {
@@ -51,7 +51,7 @@ export function useCart() {
       const undo = before();
       return run(send(`/api/cart/items/${i.dish_id}`, "PATCH", { quantity }), (c) => { show(c); return quantity === 0 ? { text: `${i.name} removed`, undo } : null; });
     },
-    clear: () => { const undo = before(); return run(send("/api/cart", "DELETE"), (c) => { show(c); return { text: "Plate cleared", undo }; }); },
+    clear: (restaurant: { id: string; name: string }) => { const undo = before(); return run(send(`/api/cart?restaurant_id=${restaurant.id}`, "DELETE"), (c) => { show(c); return { text: `${restaurant.name} cleared`, undo }; }); },
     swap: (i: CartLine, to: { dish_id: string; name: string }) => {
       const undo = before();
       return run(send(`/api/cart/items/${i.dish_id}/swap`, "POST", { to: to.dish_id }), (c) => { show(c); return { text: `${i.name} swapped for ${to.name}`, undo }; });
