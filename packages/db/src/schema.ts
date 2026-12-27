@@ -3,6 +3,9 @@ import {
   boolean, doublePrecision, index, integer, jsonb, pgTable, primaryKey, real, text, timestamp, uniqueIndex, uuid,
 } from "drizzle-orm/pg-core";
 
+// Row-level security is on for every table, with no policies. The app owns the tables, so it is unaffected. It matters on hosts such as
+// Supabase, which can offer tables through a public API: without a policy, that API can read nothing.
+
 const ts = (name: string) => timestamp(name, { withTimezone: true });
 
 export const users = pgTable("users", {
@@ -15,7 +18,7 @@ export const users = pgTable("users", {
   defaultBudget: integer("default_budget").notNull().default(500),
   isEvalUser: boolean("is_eval_user").notNull().default(false),
   createdAt: ts("created_at").notNull().defaultNow(),
-});
+}).enableRLS();
 
 export const addresses = pgTable(
   "addresses",
@@ -31,7 +34,7 @@ export const addresses = pgTable(
     createdAt: ts("created_at").notNull().defaultNow(),
   },
   (t) => [index("addresses_user_idx").on(t.userId)],
-);
+).enableRLS();
 
 export const apiTokens = pgTable(
   "api_tokens",
@@ -48,7 +51,7 @@ export const apiTokens = pgTable(
     createdAt: ts("created_at").notNull().defaultNow(),
   },
   (t) => [uniqueIndex("api_tokens_hash_idx").on(t.tokenHash), index("api_tokens_user_idx").on(t.userId), index("api_tokens_grant_idx").on(t.grantId)],
-);
+).enableRLS();
 
 /** Assistants that registered themselves to connect over OAuth. */
 export const oauthClients = pgTable("oauth_clients", {
@@ -56,7 +59,7 @@ export const oauthClients = pgTable("oauth_clients", {
   name: text("name").notNull(),
   redirectUris: text("redirect_uris").array().notNull(),
   createdAt: ts("created_at").notNull().defaultNow(),
-});
+}).enableRLS();
 
 /** One user's approval of one assistant. Ending it ends every token issued under it. */
 export const oauthGrants = pgTable(
@@ -72,7 +75,7 @@ export const oauthGrants = pgTable(
     createdAt: ts("created_at").notNull().defaultNow(),
   },
   (t) => [uniqueIndex("oauth_grants_refresh_idx").on(t.refreshHash), index("oauth_grants_previous_idx").on(t.previousRefreshHash), index("oauth_grants_user_idx").on(t.userId)],
-);
+).enableRLS();
 
 export const oauthCodes = pgTable("oauth_codes", {
   codeHash: text("code_hash").primaryKey(),
@@ -82,7 +85,7 @@ export const oauthCodes = pgTable("oauth_codes", {
   codeChallenge: text("code_challenge").notNull(),
   expiresAt: ts("expires_at").notNull(),
   grantId: uuid("grant_id").references(() => oauthGrants.id, { onDelete: "cascade" }), // set once used
-});
+}).enableRLS();
 
 export const restaurants = pgTable("restaurants", {
   id: text("id").primaryKey(),
@@ -98,7 +101,7 @@ export const restaurants = pgTable("restaurants", {
   openHours: text("open_hours").notNull(),
   isOpen: boolean("is_open").notNull(),
   priceBand: integer("price_band").notNull(),
-});
+}).enableRLS();
 
 export const dishes = pgTable(
   "dishes",
@@ -115,14 +118,14 @@ export const dishes = pgTable(
     rating: real("rating").notNull(),
   },
   (t) => [index("dishes_restaurant_idx").on(t.restaurantId)],
-);
+).enableRLS();
 
 export const carts = pgTable("carts", {
   userId: uuid("user_id").primaryKey().references(() => users.id, { onDelete: "cascade" }),
   restaurantId: text("restaurant_id").references(() => restaurants.id),
   version: integer("version").notNull().default(0),
   updatedAt: ts("updated_at").notNull().defaultNow(),
-});
+}).enableRLS();
 
 export const cartItems = pgTable(
   "cart_items",
@@ -133,7 +136,7 @@ export const cartItems = pgTable(
     addedAt: ts("added_at").notNull().defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.userId, t.dishId] })],
-);
+).enableRLS();
 
 export const orderPreviews = pgTable(
   "order_previews",
@@ -154,7 +157,7 @@ export const orderPreviews = pgTable(
     createdAt: ts("created_at").notNull().defaultNow(),
   },
   (t) => [index("order_previews_user_idx").on(t.userId)],
-);
+).enableRLS();
 
 export const orders = pgTable(
   "orders",
@@ -180,7 +183,7 @@ export const orders = pgTable(
     uniqueIndex("orders_preview_uq").on(t.previewId),
     uniqueIndex("orders_idem_uq").on(t.userId, t.idempotencyKey),
   ],
-);
+).enableRLS();
 
 export const orderItems = pgTable(
   "order_items",
@@ -195,7 +198,7 @@ export const orderItems = pgTable(
     allergens: text("allergens").array().notNull(),
   },
   (t) => [primaryKey({ columns: [t.orderId, t.dishId] })],
-);
+).enableRLS();
 
 export const orderEvents = pgTable(
   "order_events",
@@ -206,7 +209,7 @@ export const orderEvents = pgTable(
     at: ts("at").notNull().defaultNow(),
   },
   (t) => [index("order_events_order_idx").on(t.orderId, t.at)],
-);
+).enableRLS();
 
 export const conversations = pgTable(
   "conversations",
@@ -219,7 +222,7 @@ export const conversations = pgTable(
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
   (t) => [index("conversations_user_idx").on(t.userId, t.updatedAt)],
-);
+).enableRLS();
 
 export const messages = pgTable(
   "messages",
@@ -231,4 +234,4 @@ export const messages = pgTable(
     createdAt: ts("created_at").notNull().defaultNow(),
   },
   (t) => [index("messages_conv_idx").on(t.conversationId, t.createdAt)],
-);
+).enableRLS();
