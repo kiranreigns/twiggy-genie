@@ -1,17 +1,20 @@
 "use client";
 import { useChat } from "@ai-sdk/react";
-import { ArrowUp, Microphone, NotePencil, SignOut, SpeakerHigh, SpeakerSlash, Stop, UserCircle } from "@phosphor-icons/react";
+import { ArrowUp, ClockCounterClockwise, Microphone, NotePencil, SignOut, SpeakerHigh, SpeakerSlash, Stop, UserCircle } from "@phosphor-icons/react";
 import { DefaultChatTransport, getToolName, isToolUIPart, type UIMessage } from "ai";
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import ReactMarkdown from "react-markdown";
-import { gsap, reducedMotion, secs, useGSAP } from "@/lib/gsap";
+import { FINE, gsap, reducedMotion, secs, useGSAP } from "@/lib/gsap";
 import { j, type Cart, type Order, type Preview, type Profile } from "@/lib/types";
+import { useCart } from "@/lib/cart";
 import { useVoice } from "@/lib/voice";
 import { DishShelf, LiveOrderCard, type Pick, PreviewCard } from "./Cards";
 import { CartPanel } from "./CartPanel";
 import { Craving } from "./Craving";
 import { allergenName } from "./FoodProfile";
+import { NoticeBar } from "./NoticeBar";
+import { PastOrders } from "./PastOrders";
 import { Rupees } from "./Rupees";
 import { Sheet } from "./Sheet";
 import { type Step, ToolTrace } from "./ToolTrace";
@@ -24,7 +27,7 @@ function Steam() {
   const el = useRef<HTMLDivElement>(null);
   useGSAP(() => {
     if (reducedMotion()) return;
-    gsap.fromTo(".wisp", { strokeDashoffset: 1, opacity: 0 }, { keyframes: [{ strokeDashoffset: 0.3, opacity: 1, duration: 0.7 }, { strokeDashoffset: -0.6, opacity: 0, duration: 0.8 }], stagger: { each: 0.28, repeat: -1 }, ease: "sine.inOut" });
+    gsap.fromTo(".wisp", { strokeDashoffset: 1, opacity: 0 }, { keyframes: [{ ...FINE, strokeDashoffset: 0.3, opacity: 1, duration: 0.7 }, { ...FINE, strokeDashoffset: -0.6, opacity: 0, duration: 0.8 }], stagger: { each: 0.28, repeat: -1 }, ease: "sine.inOut" });
   }, { scope: el });
   return (
     <div ref={el} className="flex items-center gap-3 py-2" role="status">
@@ -58,7 +61,7 @@ function layout(m: UIMessage) {
   return { blocks: out, picks: acted ? [] : [...picks.values()].slice(0, 12), turn: (m.parts.find((p) => p.type === "data-turn") as any)?.data as { kind?: string; awaitingYes?: boolean } | undefined };
 }
 
-function Message({ m, last, busy, isNew, cart, say, change }: { m: UIMessage; last: boolean; busy: boolean; isNew: boolean; cart: Cart | null; say: (t: string) => void; change: () => void }) {
+function Message({ m, last, busy, isNew, cart, say, change, locked, onReorder }: { m: UIMessage; last: boolean; busy: boolean; isNew: boolean; cart: Cart | null; say: (t: string) => void; change: () => void; locked: boolean; onReorder: (o: Order) => void }) {
   const el = useRef<HTMLDivElement>(null);
   useGSAP(() => {
     if (isNew && m.role === "user") gsap.from(el.current!.firstElementChild, { y: 60, scale: 0.85, autoAlpha: 0, transformOrigin: "100% 100%", duration: secs(0.4), ease: "back.out(1.4)" });
@@ -75,26 +78,27 @@ function Message({ m, last, busy, isNew, cart, say, change }: { m: UIMessage; la
         b.t === "text" ? <div key={i} className="prose-chat my-2 max-w-[65ch]"><ReactMarkdown>{b.text}</ReactMarkdown></div>
         : b.t === "steps" ? <ToolTrace key={i} steps={b.steps} />
         : b.t === "preview" ? <PreviewCard key={i} p={b.data} active={active && turn?.awaitingYes !== false} cart={cart} onSay={say} onChange={change} />
-        : <LiveOrderCard key={i} initial={b.data} />)}
+        : <LiveOrderCard key={i} initial={b.data} locked={locked} onReorder={onReorder} />)}
       {picks.length > 0 && !(last && busy) && <DishShelf picks={picks} disabled={!active} onAdd={(p) => say(`Add 1 ${p.name} from ${p.restaurant}`)} />}
       {active && turn?.kind === "high_value_recheck" && <div className="mt-3 flex flex-wrap gap-2"><button className="btn btn-rani" onClick={() => say("yes")}>Yes, place it</button><button className="btn btn-line" onClick={change}>Change something</button></div>}
     </div>
   );
 }
 
-export function Genie({ profile, conversationId, initialMessages }: { profile: Profile; conversationId: string; initialMessages: UIMessage[] }) {
+export function Genie({ profile, conversationId, initialMessages, initialLimit }: { profile: Profile; conversationId: string; initialMessages: UIMessage[]; initialLimit: number | null }) {
   const wide = useWide();
-  const [cart, setCart] = useState<Cart | null>(null);
+  const store = useCart();
+  const { cart, show: setCart, refresh: refreshCart } = store;
+  const [limit, setLimit] = useState(initialLimit);
   const [input, setInput] = useState("");
   const [speak, setSpeak] = useState(false);
-  const [sheet, setSheet] = useState(false);
+  const [sheet, setSheet] = useState<"plate" | "orders" | null>(null);
   const [old] = useState(() => new Set(initialMessages.map((m) => m.id)));
   const scroller = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const mic = useRef<HTMLButtonElement>(null);
   const pinned = useRef(true);
   const lastTop = useRef(0);
-  const refreshCart = useCallback(() => j<Cart>("/api/cart").then(setCart).catch(() => {}), []);
 
   const { messages, sendMessage, status, error } = useChat({
     id: conversationId,
@@ -105,6 +109,7 @@ export function Genie({ profile, conversationId, initialMessages }: { profile: P
     }),
     onData: (part) => {
       if (part.type === "data-cart") part.data ? setCart(part.data as Cart) : void refreshCart();
+      if (part.type === "data-turn") setLimit((part.data as { limit?: number | null }).limit ?? null);
     },
     onFinish: ({ message }) => {
       void refreshCart();
@@ -136,7 +141,8 @@ export function Genie({ profile, conversationId, initialMessages }: { profile: P
   const send = (text: string) => {
     if (!text.trim() || busy) return;
     pinned.current = true;
-    setSheet(false);
+    setSheet(null);
+    store.dismiss();
     voice.setNote(null);
     void sendMessage({ text: text.trim() });
     setInput("");
@@ -166,8 +172,15 @@ export function Genie({ profile, conversationId, initialMessages }: { profile: P
     location.href = "/login";
   }
 
-  const panel = <CartPanel cart={cart} onCart={setCart} busy={busy} onReview={() => send("Show me the order preview")} />;
-  const nav = "inline-flex items-center gap-1.5 rounded-full px-2.5 py-2 text-[15px] font-semibold hover:bg-steel-soft";
+  const locked = busy || store.saving;
+  async function reorder(o: Order) {
+    const ok = await store.reorder(o);
+    // Show the plate either way: it holds the dishes, or the reason they could not be added.
+    setSheet(wide ? null : "plate");
+    if (ok) pinned.current = false;
+  }
+  const panel = <CartPanel store={store} budget={limit !== null ? { amount: limit, fromChat: true } : { amount: profile.default_budget, fromChat: false }} busy={busy} onReorder={reorder} onReview={() => send("Show me the order preview")} />;
+  const nav = "inline-flex items-center gap-1.5 rounded-full px-2 py-2.5 text-[15px] sm:px-2.5 font-semibold hover:bg-steel-soft";
   const last = messages.at(-1);
   const waiting = busy && !(last?.role === "assistant" && last.parts.some((p) => p.type === "text" && p.text.trim()));
 
@@ -176,14 +189,15 @@ export function Genie({ profile, conversationId, initialMessages }: { profile: P
       <section className="flex min-h-0 min-w-0 flex-col">
         <header className="flex items-center justify-between gap-3 px-4 py-3 sm:px-8">
           <div className="min-w-0">
-            <h1 className="display text-xl">Twiggy Genie</h1>
+            <h1 className="display text-[17px] whitespace-nowrap sm:text-xl">Twiggy Genie</h1>
             <p className="truncate text-sm text-ink-soft">{profile.allergens.length ? `Never ${profile.allergens.map(allergenName).join(", ")}` : "No allergens set"}, delivering in {profile.address?.city}</p>
           </div>
           <nav className="flex shrink-0 items-center" aria-label="Main">
             <button onClick={() => { if (speak) speechSynthesis?.cancel(); setSpeak(!speak); }} aria-pressed={speak} aria-label="Read replies aloud" title="Read replies aloud" className={`${nav} ${speak ? "bg-haldi hover:bg-haldi" : ""}`}>{speak ? <SpeakerHigh size={20} weight="fill" /> : <SpeakerSlash size={20} />}</button>
+            <button onClick={() => setSheet("orders")} className={nav} aria-label="Your orders"><ClockCounterClockwise size={20} /><span className="hidden sm:inline">Orders</span></button>
             <button onClick={newChat} className={nav} aria-label="New chat"><NotePencil size={20} /><span className="hidden sm:inline">New chat</span></button>
             <Link href="/profile" className={nav} aria-label="Profile"><UserCircle size={20} /><span className="hidden sm:inline">Profile</span></Link>
-            <button onClick={logout} className={nav} aria-label="Log out"><SignOut size={20} /><span className="hidden xl:inline">Log out</span></button>
+            <button onClick={logout} className={`${nav} max-sm:hidden`} aria-label="Log out"><SignOut size={20} /><span className="hidden xl:inline">Log out</span></button>
           </nav>
         </header>
 
@@ -196,14 +210,15 @@ export function Genie({ profile, conversationId, initialMessages }: { profile: P
         }} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-4 sm:px-8">
           <div className="flex min-h-full max-w-3xl flex-col gap-5 pt-2 pb-6">
             {messages.length === 0 && <Craving name={profile.name.split(" ")[0]!} onAsk={send} />}
-            {messages.map((m) => <Message key={m.id} m={m} last={m === last} busy={busy} isNew={!old.has(m.id)} cart={cart} say={send} change={change} />)}
+            {messages.map((m) => <Message key={m.id} m={m} last={m === last} busy={busy} isNew={!old.has(m.id)} cart={cart} say={send} change={change} locked={locked} onReorder={reorder} />)}
             {waiting && <Steam />}
             {error && <p role="alert" className="font-medium text-rani-dark">Genie lost the connection. Send your message again.</p>}
           </div>
         </div>
 
+        {!wide && !sheet && store.notice && <div className="px-4 pb-2"><NoticeBar key={store.notice.id} notice={store.notice} store={store} locked={locked} /></div>}
         {!wide && !!cart?.items.length && (
-          <button onClick={() => setSheet(true)} className="flex items-center justify-between bg-haldi px-5 py-3 text-left font-semibold">
+          <button onClick={() => setSheet("plate")} className="flex items-center justify-between bg-haldi px-5 py-3 text-left font-semibold">
             <span>{cart.item_count} on your plate</span><span className="flex items-center gap-3"><Rupees value={cart.total} /><span className="underline decoration-2 underline-offset-4">View</span></span>
           </button>
         )}
@@ -221,7 +236,8 @@ export function Genie({ profile, conversationId, initialMessages }: { profile: P
           </div>
         </form>
       </section>
-      {wide ? <aside aria-label="Your plate" className="min-h-0 overflow-y-auto bg-haldi p-7">{panel}</aside> : sheet && <Sheet onClose={() => setSheet(false)}>{panel}</Sheet>}
+      {wide ? <aside aria-label="Your plate" className="min-h-0 overflow-y-auto bg-haldi p-7">{panel}</aside> : sheet === "plate" && <Sheet key="plate" label="Your plate" onClose={() => setSheet(null)}>{panel}</Sheet>}
+      {sheet === "orders" && <Sheet key="orders" label="Your orders" onClose={() => setSheet(null)}><PastOrders locked={locked} onReorder={reorder} /></Sheet>}
     </div>
   );
 }

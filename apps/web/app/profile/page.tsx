@@ -77,7 +77,7 @@ export default function ProfilePage() {
       {p && (
         <div className="w-full max-w-lg space-y-12 self-start lg:py-6">
           <form onSubmit={onSave} className="space-y-6">
-            <Link href="/" className="inline-flex items-center gap-2 font-semibold hover:text-rani"><ArrowLeft weight="bold" />Back to Genie</Link>
+            <div className="flex items-center justify-between gap-3"><Link href="/" className="inline-flex items-center gap-2 font-semibold hover:text-rani"><ArrowLeft weight="bold" />Back to Genie</Link><button type="button" onClick={async () => { await j("/api/auth/logout", { method: "POST", body: "{}" }); location.href = "/login"; }} className="btn btn-line px-4 py-1.5">Log out</button></div>
             <h2 className="display text-3xl">Your food profile</h2>
             <FoodProfileFields value={taste} onChange={setTaste} />
             <label className="block font-semibold">Name<input name="name" required defaultValue={p.name} className="field mt-1.5 font-normal" /></label>

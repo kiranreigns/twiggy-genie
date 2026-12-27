@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { gsap, secs } from "@/lib/gsap";
+import { FINE, gsap, secs } from "@/lib/gsap";
 import { Katori } from "./DishArt";
 
 export type Bowl = { id: string; name: string; quantity?: number };
@@ -18,7 +18,17 @@ function slot(i: number, n: number) {
 }
 
 /** The cart as a steel thali from above. Bowls drop in, shuffle to make room, and lift off when removed. */
-export function Thali({ bowls, className, delay = 0 }: { bowls: Bowl[]; className?: string; delay?: number }) {
+export function Thali({ bowls, className, delay = 0, budget, selected, onPick }: {
+  bowls: Bowl[]; className?: string; delay?: number;
+  /** Draws spending around the rim: coriander up to the limit, pink past it. */ budget?: { spent: number; limit: number };
+  selected?: string; /** Makes each bowl a button. */ onPick?: (id: string) => void;
+}) {
+  const rim = useRef<SVGCircleElement>(null);
+  const share = budget ? budget.spent / Math.max(1, budget.limit) : 0;
+  useLayoutEffect(() => {
+    if (!rim.current) return;
+    gsap.to(rim.current, { ...FINE, strokeDashoffset: 1 - Math.min(1, share), stroke: share > 1 ? "#d81b60" : "#1f7a4d", autoAlpha: share > 0 ? 1 : 0, duration: secs(0.8), ease: "power3.out", overwrite: true });
+  }, [share]);
   const plate = useRef<SVGGElement>(null);
   const els = useRef(new Map<string, SVGGElement>());
   const landed = useRef(new Set<string>());
@@ -60,13 +70,13 @@ export function Thali({ bowls, className, delay = 0 }: { bowls: Bowl[]; classNam
   }, [shown]);
   useEffect(() => {
     const m = els.current;
-    return () => gsap.killTweensOf([...m.values()]);
+    return () => { gsap.killTweensOf([...m.values()]); };
   }, []);
 
   const extra = bowls.length - visible.length;
   const label = bowls.length ? `Plate with ${bowls.map((b) => `${b.quantity ?? 1} ${b.name}`).join(", ")}` : "Empty plate";
   return (
-    <svg viewBox="-200 -200 400 408" className={className} role="img" aria-label={label}>
+    <svg viewBox="-200 -200 400 408" className={className} role={onPick && bowls.length ? "group" : "img"} aria-label={label}>
       <defs>
         <linearGradient id="steel" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#f7fafb" /><stop offset=".45" stopColor="#ccd5da" /><stop offset="1" stopColor="#eaf0f2" /></linearGradient>
         <linearGradient id="steel-in" x1="1" y1="1" x2="0" y2="0"><stop offset="0" stopColor="#f3f7f8" /><stop offset=".5" stopColor="#d3dbe0" /><stop offset="1" stopColor="#c2ccd2" /></linearGradient>
@@ -75,8 +85,13 @@ export function Thali({ bowls, className, delay = 0 }: { bowls: Bowl[]; classNam
       <g ref={plate}>
         <circle r={190} fill="url(#steel)" /><circle r={174} fill="#b3bfc6" /><circle r={171} fill="url(#steel-in)" />
         {[150, 120, 88, 54].map((r) => <circle key={r} r={r} fill="none" stroke="#fff" strokeOpacity={0.38} strokeWidth={1.5} />)}
+        {budget && <circle ref={rim} r={182} transform="rotate(-90)" pathLength={1} fill="none" stroke="#1f7a4d" strokeWidth={13} strokeLinecap="round" strokeDasharray="1 1" strokeDashoffset={1} style={{ visibility: "hidden" }} />}
         {shown.map((b) => (
-          <g key={b.id} ref={(el) => { if (el) els.current.set(b.id, el); else els.current.delete(b.id); }} style={{ visibility: "hidden" }}>
+          <g key={b.id} {...(onPick && !b.leaving ? {
+            role: "button", tabIndex: 0, className: "bowl", "aria-label": `Swap ${b.name}`, "aria-pressed": selected === b.id, onClick: () => onPick(b.id),
+            onKeyDown: (e: React.KeyboardEvent) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onPick(b.id); } },
+          } : {})} ref={(el) => { if (el) els.current.set(b.id, el); else els.current.delete(b.id); }} style={{ visibility: "hidden" }}>
+            <circle className="halo" r={53} fill="none" stroke={selected === b.id ? "#d81b60" : "transparent"} strokeWidth={5} />
             <Katori name={b.name} />
             {(b.quantity ?? 1) > 1 && (
               <g transform="translate(35 -35)"><circle r={15} fill="#2b1033" /><text textAnchor="middle" y={5.5} fontSize={16} fontWeight={700} fill="#fff">{b.quantity}</text></g>

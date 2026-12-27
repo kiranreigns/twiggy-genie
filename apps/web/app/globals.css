@@ -51,6 +51,12 @@ select.field { appearance: none; padding-right: 2.25rem; background: #fff url("d
 .range::-webkit-slider-thumb { appearance: none; width: 28px; height: 28px; border-radius: 50%; background: var(--color-rani); border: 4px solid #fff; box-shadow: 0 0 0 2px var(--color-rani); }
 .range::-moz-range-thumb { width: 20px; height: 20px; border-radius: 50%; background: var(--color-rani); border: 4px solid #fff; box-shadow: 0 0 0 2px var(--color-rani); }
 
+.bowl { cursor: pointer; outline: none; }
+.bowl .halo { transition: stroke 0.15s; }
+.bowl:hover .halo { stroke: var(--color-haldi); }
+.bowl:focus-visible .halo { stroke: var(--color-ink); }
+.bowl[aria-pressed="true"] .halo { stroke: var(--color-rani); }
+
 .shelf { scrollbar-width: thin; scrollbar-color: var(--color-steel) transparent; }
 
 .prose-chat > * + * { margin-top: 0.6rem; }

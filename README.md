@@ -10,7 +10,7 @@ The project has three pieces:
 |---|---|---|
 | **Twiggy Commerce API** | Restaurants, menus, carts, orders and an order-status simulator, seeded from the dataset (120 restaurants, 3,000 dishes, ids unchanged). | `apps/server`, `packages/domain`, `packages/db` |
 | **Twiggy MCP server** | Remote **Streamable HTTP** server at **`/mcp`**, with a bearer token per user and typed input and output schemas. | `apps/server/src/mcp.ts` |
-| **Genie** | Next.js web agent: streaming chat, a readable tool-call trace, a live cart panel and live order tracking. It calls the **same MCP tools** over HTTP. | `apps/web`, `packages/agent` |
+| **Genie** | Next.js web agent: streaming chat, a readable tool-call trace, a live plate (tap to swap, budget ring, undo), one-tap reorder and live order tracking. It calls the **same MCP tools** over HTTP. | `apps/web`, `packages/agent` |
 
 ---
 

@@ -7,12 +7,12 @@ import { j, type Profile } from "@/lib/types";
 
 export default function Home() {
   const router = useRouter();
-  const [data, setData] = useState<{ profile: Profile; conv: { id: string; messages: UIMessage[] } } | null>(null);
+  const [data, setData] = useState<{ profile: Profile; conv: { id: string; messages: UIMessage[]; state?: { genie?: { constraints?: { max_total?: number } } } } } | null>(null);
   useEffect(() => {
-    Promise.all([j<Profile>("/api/me"), j<{ id: string; messages: UIMessage[] }>("/api/conversations/latest")])
+    Promise.all([j<Profile>("/api/me"), j<{ id: string; messages: UIMessage[]; state?: { genie?: { constraints?: { max_total?: number } } } }>("/api/conversations/latest")])
       .then(([profile, conv]) => setData({ profile, conv }))
       .catch(() => router.push("/login"));
   }, [router]);
   if (!data) return <p className="p-8 text-stone-400">Loading…</p>;
-  return <Genie profile={data.profile} conversationId={data.conv.id} initialMessages={data.conv.messages} />;
+  return <Genie profile={data.profile} conversationId={data.conv.id} initialMessages={data.conv.messages} initialLimit={data.conv.state?.genie?.constraints?.max_total ?? null} />;
 }

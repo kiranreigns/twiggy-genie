@@ -1,7 +1,7 @@
 "use client";
-import { HouseLine, MapPin, Moped, Storefront, Timer, WarningCircle } from "@phosphor-icons/react";
+import { ArrowClockwise, HouseLine, MapPin, Moped, Storefront, Timer, WarningCircle } from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
-import { gsap, reducedMotion, secs, useGSAP } from "@/lib/gsap";
+import { FINE, gsap, reducedMotion, secs, useGSAP } from "@/lib/gsap";
 import { j, type Cart, type Order, type Preview } from "@/lib/types";
 import { DishIcon } from "./DishArt";
 import { VegMark } from "./VegMark";
@@ -53,7 +53,7 @@ const done = (s: string) => s === "DELIVERED" || s === "CANCELLED";
 const along = (o: Order) => (o.status === "OUT_FOR_DELIVERY" ? 0.4 + 0.5 * (1 - Math.min(1, o.eta_remaining_min / Math.max(1, o.eta_min))) : [0, 0.05, 0.12, 0.4, 1][STEPS.indexOf(o.status)] ?? 0);
 
 /** Order card that follows live status over SSE (G3). The scooter's position on the route is the progress bar. */
-export function LiveOrderCard({ initial }: { initial: Order }) {
+export function LiveOrderCard({ initial, locked, onReorder }: { initial: Order; locked: boolean; onReorder: (o: Order) => void }) {
   const [o, setO] = useState(initial);
   const [ask, setAsk] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -84,7 +84,7 @@ export function LiveOrderCard({ initial }: { initial: Order }) {
     const from = at.current ?? 0;
     at.current = to;
     const dur = secs(1.6);
-    gsap.fromTo(".trail", { strokeDashoffset: 1 - from }, { strokeDashoffset: 1 - to, duration: dur, ease: "power2.inOut", overwrite: true });
+    gsap.fromTo(".trail", { strokeDashoffset: 1 - from }, { ...FINE, strokeDashoffset: 1 - to, duration: dur, ease: "power2.inOut", overwrite: true });
     gsap.fromTo(".scooter", { motionPath: { path: ".route", align: ".route", alignOrigin: [0.5, 0.85], start: from, end: from } }, { motionPath: { path: ".route", align: ".route", alignOrigin: [0.5, 0.85], start: from, end: to }, duration: dur, ease: "power2.inOut", overwrite: true });
   }, { dependencies: [o.status, to], scope: root });
   useGSAP(() => {
@@ -119,6 +119,7 @@ export function LiveOrderCard({ initial }: { initial: Order }) {
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
         <span>Order {o.order_id}</span>
         {o.can_cancel && !off && <button onClick={cancel} onBlur={() => setAsk(false)} className={`btn px-3 py-1.5 ${ask ? "btn-rani" : "btn-line"}`}>{ask ? "Yes, cancel it" : "Cancel order"}</button>}
+        {done(o.status) && <button disabled={locked} onClick={() => onReorder(o)} className="btn btn-line px-3 py-1.5"><ArrowClockwise weight="bold" />Order again</button>}
       </div>
       {err && <p role="alert" className="mt-2 font-medium text-rani-dark">{err}</p>}
     </div>
