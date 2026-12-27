@@ -10,7 +10,7 @@ Twiggy Genie lets you order food from any AI assistant over MCP, or from Twiggy'
 |---|---|
 | Genie web app | https://twiggy-genie-roan-chi.vercel.app |
 | MCP endpoint | `https://twiggy-genie-api-4tsl.onrender.com/mcp` |
-| Test tokens | `POST https://twiggy-genie-api-4tsl.onrender.com/api/eval/token` ([how](#getting-a-test-token-graders)) |
+| Test tokens | `POST https://twiggy-genie-api-4tsl.onrender.com/api/eval/token` ([how](#getting-a-test-token)) |
 
 The API is on a free plan that sleeps when idle, so the first request can take about a minute.
 
@@ -37,7 +37,7 @@ Use this address anywhere: `https://twiggy-genie-api-4tsl.onrender.com/mcp`. If 
 | **Cursor** | Put the config below in `.cursor/mcp.json`. |
 | **MCP Inspector** | Run `npx @modelcontextprotocol/inspector`, choose **Streamable HTTP**, paste the address and add the header `Authorization: Bearer <token>`. |
 
-ChatGPT and Claude open Twiggy so you can log in and approve; there is no token to copy. Cursor and Inspector need a token from your **Profile** page in the web app, or a [test token](#getting-a-test-token-graders).
+ChatGPT and Claude open Twiggy so you can log in and approve; there is no token to copy. Cursor and Inspector need a token from your **Profile** page in the web app, or a [test token](#getting-a-test-token).
 
 ```json
 { "mcpServers": { "twiggy": { "url": "https://twiggy-genie-api-4tsl.onrender.com/mcp", "headers": { "Authorization": "Bearer <token>" } } } }
@@ -82,7 +82,7 @@ To run the API and Postgres together in Docker: `docker compose --profile full u
 
 ---
 
-## Getting a test token (graders)
+## Getting a test token
 
 ```bash
 curl -s -X POST http://localhost:4000/api/eval/token \
