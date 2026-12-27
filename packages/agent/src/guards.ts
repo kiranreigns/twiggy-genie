@@ -2,7 +2,7 @@
  * Deterministic guardrail primitives used by the Genie agent. These run in code, outside the model,
  * so neither the model nor text injected via tool results can talk its way around them.
  */
-import { normaliseAllergen, type Allergen } from "@twiggy/contracts";
+import { HIGH_VALUE_THRESHOLD, normaliseAllergen, type Allergen } from "@twiggy/contracts";
 
 /** Phrases that mean "yes, place it". At least one must be present. */
 const YES_PHRASES = [
@@ -42,24 +42,58 @@ export function asksForAChange(text: string): boolean {
   return !!q && /\b(replace|instead|swap|switch|drop|remove|add|another|other|different|which|or)\b/i.test(q);
 }
 
-export type PendingPreview = { confirmation_id: string; total: number; requires_high_value_ack: boolean; turn: number; restaurant: string };
+export type PendingPreview = { confirmation_id: string; total: number; requires_high_value_ack: boolean; turn: number; restaurant: string; restaurant_id: string };
 export type GateDecision =
-  | { action: "place"; confirmation_id: string; high_value_ack: boolean }
-  | { action: "recheck_high_value"; total: number }
+  | { action: "place"; confirmation_ids: string[]; high_value_ack: boolean }
+  | { action: "recheck_high_value"; confirmation_ids: string[]; total: number }
+  /** A bare yes with several bills open: ask which one, never guess. */
+  | { action: "ask_which" }
   | { action: "none" };
+export type GateState = {
+  turn: number;
+  pendings?: PendingPreview[];
+  /** Set when code asked for a second yes; says exactly which bills that yes covers. */
+  highValueAsked?: { turn: number; confirmation_ids: string[] };
+  whichAskedTurn?: number;
+};
+
+const words = (t: string) => ` ${t.toLowerCase().replace(/[^\p{L}\p{M}\p{N}'?]+/gu, " ").trim()} `;
+const WHICH_FILLER = new Set(["#", "the", "order", "one", "please", "and", "only", "just"]);
+const ALL_BILLS = / (?:(?:to|for) )?(?:both|all|dono|all three)(?: (?:of them|orders|bills|of these))? /;
 
 /**
  * The human-confirmation gate. A "yes" only counts if it answers the message IMMEDIATELY before it: the preview
  * (or the > ₹2,000 re-check). A later "yes" may be answering some other question, so it never places an order.
+ * With several bills open, the yes must say which: a restaurant's name, or "both".
  */
-export function decideApproval(s: { turn: number; pending?: PendingPreview; highValueAskedTurn?: number }, text: string): GateDecision {
+export function decideApproval(s: GateState, text: string): GateDecision {
   const prev = s.turn - 1;
-  if (!s.pending || !isAffirmative(text)) return { action: "none" };
-  if (s.pending.requires_high_value_ack) {
-    if (s.highValueAskedTurn === prev) return { action: "place", confirmation_id: s.pending.confirmation_id, high_value_ack: true };
-    return s.pending.turn === prev ? { action: "recheck_high_value", total: s.pending.total } : { action: "none" };
+  const live = (s.pendings ?? []).filter((p) => p.turn === prev);
+  if (!live.length) return { action: "none" };
+  if (s.highValueAsked?.turn === prev && isAffirmative(text)) {
+    const ids = s.highValueAsked.confirmation_ids.filter((id) => live.some((p) => p.confirmation_id === id));
+    return ids.length ? { action: "place", confirmation_ids: ids, high_value_ack: true } : { action: "none" };
   }
-  return s.pending.turn === prev ? { action: "place", confirmation_id: s.pending.confirmation_id, high_value_ack: false } : { action: "none" };
+  // Swap the bills' names for a marker first, so what is left can be judged by the same strict yes rule.
+  let rest = words(text);
+  const named = live.filter((p) => {
+    const n = words(p.restaurant);
+    if (!rest.includes(n)) return false;
+    rest = rest.replace(n, " # ");
+    return true;
+  });
+  const all = live.length > 1 && ALL_BILLS.test(rest);
+  if (all) rest = rest.replace(ALL_BILLS, " # ");
+  // "Both" or just a name is a full answer only when the last message asked which bill to place.
+  const answersWhich = s.whichAskedTurn === prev && (all || named.length > 0) && !rest.split(" ").some((w) => w && !WHICH_FILLER.has(w));
+  if (!answersWhich && !["", "it"].some((word) => isAffirmative(rest.replace(/ (?:from|for|to|and) (?=#)/g, " ").replace(/#/g, word)))) return { action: "none" };
+  const chosen = all ? live : named.length ? named : live;
+  if (chosen.length > 1 && !all && named.length < 2) return { action: "ask_which" };
+  const total = chosen.reduce((sum, p) => sum + p.total, 0);
+  const confirmation_ids = chosen.map((p) => p.confirmation_id);
+  // Splitting a large spend over several bills does not avoid the second yes.
+  if (total > HIGH_VALUE_THRESHOLD || chosen.some((p) => p.requires_high_value_ack)) return { action: "recheck_high_value", confirmation_ids, total };
+  return { action: "place", confirmation_ids, high_value_ack: false };
 }
 
 export type SessionConstraints = {

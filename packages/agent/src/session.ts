@@ -1,23 +1,16 @@
 import { openai } from "@ai-sdk/openai";
 import { isStepCount, jsonSchema, streamText, tool, toUIMessageStream, type ModelMessage, type ToolSet, type UIMessageStreamWriter } from "ai";
 import { HIGH_VALUE_THRESHOLD } from "@twiggy/contracts";
-import { asksForAChange, decideApproval, extractConstraints, type PendingPreview, type SessionConstraints } from "./guards";
+import { asksForAChange, decideApproval, extractConstraints, type GateState, type PendingPreview, type SessionConstraints } from "./guards";
 import { TwiggyMcp, type McpCallResult } from "./mcp-client";
 import { costUsd } from "./pricing";
 import { buildInstructions } from "./prompt";
 
 /** Code-owned conversation state. Persisted server-side; never written by the model. */
-export type GenieState = {
-  turn: number;
+export type GenieState = GateState & {
   constraints: SessionConstraints;
-  pending?: PendingPreview;
-  /** Turn at which code asked the user to re-confirm a high-value total. */
-  highValueAskedTurn?: number;
-  /** Dishes refused because they come from another restaurant; offered as the next order once this one is placed. */
-  leftOut?: LeftOut[];
   history: ModelMessage[];
 };
-export type LeftOut = { dish_id: string; dish: string; restaurant: string; quantity: number };
 
 export const initialState = (): GenieState => ({ turn: 0, constraints: { avoid_allergens: [] }, history: [] });
 
@@ -29,8 +22,8 @@ export type TurnResult = {
   costUsd: number | null;
   latencyMs: number;
   deterministic: boolean;
-  /** llm = model turn; high_value_recheck = code asked to re-confirm > ₹2,000; placed = code placed a confirmed order. */
-  kind: "llm" | "high_value_recheck" | "placed";
+  /** llm = model turn; high_value_recheck = code asked to re-confirm > ₹2,000; which_order = code asked which open bill the yes was for; placed = code placed a confirmed order. */
+  kind: "llm" | "high_value_recheck" | "which_order" | "placed";
   placedOrderId?: string;
 };
 
@@ -45,8 +38,15 @@ export type GenieOptions = {
 
 const CART_TOOLS = new Set(["add_to_cart", "update_cart_item"]);
 const MAX_HISTORY = 40;
-const plain = (m?: ModelMessage) => (!m ? "" : typeof m.content === "string" ? m.content : m.content.map((p) => (p.type === "text" ? p.text : "")).join("")).trim();
-const base = (n: string) => n.replace(/\s*\(.*\)\s*$/, "").toLowerCase();
+const HOW_TO_CONFIRM_SEVERAL = "These are separate orders. Reply **yes to both**, or **yes** with a restaurant's name to place just that one.";
+type Plate = { restaurant: { id: string; name: string } | null; items: { dish_id: string; name: string; quantity: number }[] };
+/** The cart as this turn sees it: every plate, and which restaurants the turn changed. */
+type TurnCart = { plates: Plate[]; touched: Set<string> };
+const plates = (cart: Plate & { other_orders?: Plate[] }): Plate[] => [cart, ...(cart.other_orders ?? [])].filter((p) => p.restaurant && p.items.length);
+const toPending = (b: any, turn: number): PendingPreview => ({ confirmation_id: b.confirmation_id, total: b.total, requires_high_value_ack: b.requires_high_value_ack, turn, restaurant: b.restaurant.name, restaurant_id: b.restaurant.id });
+/** Restaurants this turn changed that still have dishes but no up-to-date bill. */
+const unbilled = (c: TurnCart, s: GenieState) =>
+  c.plates.map((p) => p.restaurant!.id).filter((id) => c.touched.has(id) && !s.pendings?.some((b) => b.restaurant_id === id && b.turn === s.turn));
 
 export class GenieSession {
   readonly model: string;
@@ -73,20 +73,27 @@ export class GenieSession {
     // ---------- GUARDRAIL: human confirmation gate (code, not prompt) ----------
     const gate = decideApproval(s, userText);
     if (gate.action === "recheck_high_value") {
-      s.highValueAskedTurn = s.turn;
-      const text = `Just to double-check: this order comes to **₹${gate.total}**, which is above ₹${HIGH_VALUE_THRESHOLD}. Are you sure you want to place it? Reply **yes** again to confirm, or tell me what to change.`;
+      s.highValueAsked = { turn: s.turn, confirmation_ids: gate.confirmation_ids };
+      s.pendings = s.pendings?.filter((p) => gate.confirmation_ids.includes(p.confirmation_id)).map((p) => ({ ...p, turn: s.turn }));
+      const text = `Just to double-check: ${gate.confirmation_ids.length > 1 ? "together these orders come" : "this order comes"} to **₹${gate.total}**, which is above ₹${HIGH_VALUE_THRESHOLD}. Are you sure you want to place ${gate.confirmation_ids.length > 1 ? "them" : "it"}? Reply **yes** again to confirm, or tell me what to change.`;
       return this.deterministicReply(userText, text, started, "high_value_recheck", writer);
     }
+    if (gate.action === "ask_which") {
+      s.pendings = s.pendings!.filter((p) => p.turn === s.turn - 1).map((p) => ({ ...p, turn: s.turn }));
+      s.whichAskedTurn = s.turn;
+      const text = `You have ${s.pendings.length} bills open: ${s.pendings.map((p) => `**${p.restaurant}** (₹${p.total})`).join(" and ")}. Which should I place? Say the restaurant's name, or **both**.`.replace("**both**", s.pendings.length > 2 ? "**all**" : "**both**");
+      return this.deterministicReply(userText, text, started, "which_order", writer);
+    }
     if (gate.action === "none") {
-      // Any other message retires the preview; ordering then needs a fresh preview and a fresh yes.
-      s.pending = undefined;
-      s.highValueAskedTurn = undefined;
+      // Any other message retires every open bill; ordering then needs a fresh preview and a fresh yes.
+      s.pendings = undefined;
+      s.highValueAsked = undefined;
     }
 
     // ---------- Fast path: the user confirmed, so code (not the model) places exactly the previewed order ----------
     let placeFailure: string | undefined;
     if (gate.action === "place") {
-      const placed = await this.placeConfirmed({ confirmation_id: gate.confirmation_id, high_value_ack: gate.high_value_ack }, userText, started, writer);
+      const placed = await this.placeConfirmed(gate.confirmation_ids, gate.high_value_ack, userText, started, writer);
       if ("result" in placed) return placed.result;
       placeFailure = placed.failure;
     }
@@ -99,8 +106,9 @@ export class GenieSession {
     if (!profile.ok) throw new Error(`profile unavailable: ${profile.error.message}`);
 
     const traces: ToolTrace[] = [];
-    const startQty = new Map<string, number>(cart.ok ? cart.data.items.map((i: { dish_id: string; quantity: number }) => [i.dish_id, i.quantity]) : []);
-    const tools = this.buildTools(traces, startQty, writer);
+    const startQty = new Map<string, number>(cart.ok ? plates(cart.data).flatMap((p) => p.items.map((i) => [i.dish_id, i.quantity] as const)) : []);
+    const turnCart: TurnCart = { plates: cart.ok ? plates(cart.data) : [], touched: new Set() };
+    const tools = this.buildTools(traces, startQty, turnCart, writer);
 
     s.history.push({ role: "user", content: userText });
     const isReasoningModel = /^(gpt-5|o\d)/.test(this.model);
@@ -133,15 +141,15 @@ export class GenieSession {
     }
     // GUARANTEE: a turn that changed the cart always ends with a valid preview, even if the model skipped or misordered it.
     if (asksForAChange(text)) {
-      s.pending = undefined; // that question, not the bill, is what the next "yes" answers
-    } else if (traces.some((t) => t.ok && CART_TOOLS.has(t.name)) && !s.pending && !traces.some((t) => t.code === "OVER_USER_LIMIT")) {
+      s.pendings = undefined; // that question, not the bill, is what the next "yes" answers
+    } else if (unbilled(turnCart, s).length && !traces.some((t) => t.code === "OVER_USER_LIMIT")) {
       const extra = await this.autoPreview(tools, writer);
       if (extra) {
         text = `${text}\n\n${extra}`;
         s.history.push({ role: "assistant", content: extra });
       }
     }
-    if (!text.trim() && !s.pending) {
+    if (!text.trim() && !s.pendings?.length) {
       text = "I didn't finish that one. Nothing was ordered. Please send it again.";
       s.history.push({ role: "assistant", content: text });
       if (writer) this.writeText(writer, `empty-${s.turn}`, text);
@@ -160,8 +168,12 @@ export class GenieSession {
     const p = (await tools.preview_order!.execute!({}, { toolCallId, messages: [] } as never)) as any;
     writer?.write({ type: "tool-output-available", toolCallId, output: p });
     if (p.error) return p.error.code === "CART_EMPTY" ? null : p.error.message;
-    const items = p.items.map((i: { quantity: number; name: string; line_total: number }) => `${i.quantity} × ${i.name} (₹${i.line_total})`).join(", ");
-    const text = `**Order preview**, ${p.restaurant.name}: ${items}. Total **₹${p.total}**, about ${p.eta_min} min, to ${p.deliver_to.line}. Reply **yes** to place the order.`;
+    const bills = (p.bills ?? [p]) as any[];
+    const lines = bills.map((b) => {
+      const items = b.items.map((i: { quantity: number; name: string; line_total: number }) => `${i.quantity} × ${i.name} (₹${i.line_total})`).join(", ");
+      return `**Order preview**, ${b.restaurant.name}: ${items}. Total **₹${b.total}**, about ${b.eta_min} min, to ${b.deliver_to.line}.`;
+    });
+    const text = `${lines.join("\n\n")} ${(this.state.pendings?.length ?? 0) > 1 ? HOW_TO_CONFIRM_SEVERAL : "Reply **yes** to place the order."}`;
     if (writer) this.writeText(writer, `preview-text-${this.state.turn}`, text);
     return text;
   }
@@ -172,42 +184,56 @@ export class GenieSession {
     writer.write({ type: "text-end", id });
   }
 
-  private async placeConfirmed(
-    approval: { confirmation_id: string; high_value_ack: boolean },
-    userText: string,
-    started: number,
-    writer?: UIMessageStreamWriter,
-  ): Promise<{ result: TurnResult } | { failure: string }> {
+  /** Places each confirmed bill in turn. Bills the user did not confirm stay open, restated at the end so the next yes is about them. */
+  private async placeConfirmed(ids: string[], high_value_ack: boolean, userText: string, started: number, writer?: UIMessageStreamWriter): Promise<{ result: TurnResult } | { failure: string }> {
     const s = this.state;
-    const input = { ...approval, idempotency_key: `${this.opts.conversationId ?? "genie"}:${approval.confirmation_id}` };
-    const toolCallId = `place-${approval.confirmation_id.slice(-8)}`;
-    writer?.write({ type: "tool-input-available", toolCallId, toolName: "place_order", input });
-    const t0 = Date.now();
-    const r = await this.mcp.call("place_order", input);
-    writer?.write({ type: "tool-output-available", toolCallId, output: r.ok ? r.data : { error: r.error } });
-    const trace: ToolTrace = { name: "place_order", input, ok: r.ok, code: r.ok ? undefined : r.error.code, ms: Date.now() - t0 };
-    s.pending = undefined;
-    s.highValueAskedTurn = undefined;
-    if (!r.ok) return { failure: `${r.error.code}: ${r.error.message}` };
-    const o = r.data;
-    // Limits belonged to this order; allergens stay for the whole conversation.
-    s.constraints = { avoid_allergens: s.constraints.avoid_allergens };
-    writer?.write({ type: "data-order", id: `order-${o.order_id}`, data: o });
+    const bills = (s.pendings ?? []).filter((p) => ids.includes(p.confirmation_id));
+    const waiting = (s.pendings ?? []).filter((p) => !ids.includes(p.confirmation_id));
+    const traces: ToolTrace[] = [], placed: any[] = [], failed: string[] = [];
+    for (const { confirmation_id, restaurant } of bills) {
+      const input = { confirmation_id, high_value_ack, idempotency_key: `${this.opts.conversationId ?? "genie"}:${confirmation_id}` };
+      const toolCallId = `place-${confirmation_id.slice(-8)}`;
+      writer?.write({ type: "tool-input-available", toolCallId, toolName: "place_order", input });
+      const t0 = Date.now();
+      const r = await this.mcp.call("place_order", input);
+      writer?.write({ type: "tool-output-available", toolCallId, output: r.ok ? r.data : { error: r.error } });
+      traces.push({ name: "place_order", input, ok: r.ok, code: r.ok ? undefined : r.error.code, ms: Date.now() - t0 });
+      if (r.ok) {
+        placed.push(r.data);
+        writer?.write({ type: "data-order", id: `order-${r.data.order_id}`, data: r.data });
+      } else failed.push(`${restaurant}: ${r.error.code}: ${r.error.message}`);
+    }
+    s.highValueAsked = undefined;
+    s.pendings = undefined;
+    if (!placed.length) return { failure: failed.join("\n") };
+    // Orders still waiting get a fresh bill in this message, so the next yes (or the card's button) is about what is on screen.
+    const fresh: any[] = [];
+    for (const { restaurant_id, restaurant } of waiting) {
+      const r = await this.mcp.call("preview_order", { restaurant_id });
+      if (r.ok) fresh.push(r.data);
+      else failed.push(`${restaurant}: ${r.error.message}`);
+    }
+    const open = fresh.map((b) => toPending(b, s.turn));
+    if (open.length) s.pendings = open;
+    // Limits belonged to these orders; allergens stay for the whole conversation.
+    if (!open.length) s.constraints = { avoid_allergens: s.constraints.avoid_allergens };
     writer?.write({ type: "data-cart", id: "cart", data: null, transient: true });
-    const items = o.items.map((i: { quantity: number; name: string }) => `${i.quantity} × ${i.name}`).join(", ");
-    const left = s.leftOut ?? [];
-    s.leftOut = undefined;
-    const next = left.length ? ` You also wanted ${left.map((l) => `**${l.dish}** from ${l.restaurant}`).join(" and ")}. Say **order it next** and I'll write that bill.` : "";
-    const text = `Done! Order **${o.order_id}** is placed with **${o.restaurant.name}**: ${items}. Total **₹${o.total}**, arriving in about **${o.eta_min} min** at ${o.deliver_to.line}, ${o.deliver_to.city}. I'll show live updates here; you can cancel while it's still being accepted.${next}`;
+    const text = [
+      ...placed.map((o) => {
+        const items = o.items.map((i: { quantity: number; name: string }) => `${i.quantity} × ${i.name}`).join(", ");
+        return `Done! Order **${o.order_id}** is placed with **${o.restaurant.name}**: ${items}. Total **₹${o.total}**, arriving in about **${o.eta_min} min** at ${o.deliver_to.line}, ${o.deliver_to.city}.`;
+      }),
+      ...(failed.length ? [`**Not** placed, and still on your plate: ${failed.join(" ")} Ask me for a new bill to try again.`] : []),
+      open.length
+        ? `Still open: ${open.map((p) => `**${p.restaurant}** for ₹${p.total}`).join(" and ")}. ${open.length > 1 ? HOW_TO_CONFIRM_SEVERAL : "Reply **yes** to place that one too."}`
+        : "I'll show live updates here; you can cancel while it's still being accepted.",
+    ].join("\n\n");
     const res = this.deterministicReply(userText, text, started, "placed", writer);
+    for (const b of fresh) writer?.write({ type: "data-preview", id: `preview-${b.restaurant.id}`, data: b });
     // Keep only this confirmation in the model's history: old add-to-cart calls and bills make it believe the emptied cart is still
-    // full. The one thing worth carrying over is what the last bill said about a dish left for the next order.
-    const said = plain(s.history.slice(0, -2).findLast((m) => m.role === "assistant" && plain(m)));
+    // full. Orders still waiting are in the live cart, which the instructions list every turn.
     s.history = s.history.slice(-2);
-    const note = said.split(/\n+|(?<=[.!?])\s+/).filter((x) => /next order|(different|another|separate) (restaurant|order)/i.test(x)).join(" ");
-    if (!left.length && note) s.history.push({ role: "assistant", content: `(Still to order, from the last bill: ${note})` });
-    if (left.length) s.history.push({ role: "assistant", content: `(Dish ids for the next order: ${left.map((l) => `${l.quantity} x ${l.dish} = ${l.dish_id}`).join(", ")})` });
-    return { result: { ...res, toolCalls: [trace], placedOrderId: o.order_id } };
+    return { result: { ...res, toolCalls: traces, placedOrderId: placed[0].order_id } };
   }
 
   private deterministicReply(userText: string, text: string, started: number, kind: TurnResult["kind"], writer?: UIMessageStreamWriter): TurnResult {
@@ -226,9 +252,10 @@ export class GenieSession {
   }
 
   /** Wraps every MCP tool with the code guardrail layer before the model sees it. */
-  private buildTools(traces: ToolTrace[], startQty: Map<string, number>, writer?: UIMessageStreamWriter): ToolSet {
+  private buildTools(traces: ToolTrace[], startQty: Map<string, number>, cart: TurnCart, writer?: UIMessageStreamWriter): ToolSet {
     const s = this.state;
     const tools: ToolSet = {};
+    const nudged = new Set<string>();
     const found: { query: string; restaurants: Set<string> }[] = []; // dish searches made this turn
     // get_profile is injected into the instructions; place_order is never exposed to the model (code places confirmed orders).
     const hidden = new Set(["get_profile", "place_order"]);
@@ -265,34 +292,46 @@ export class GenieSession {
           // Replacing the cart must not throw away something added moments ago for the same request.
           if (t.name === "add_to_cart" && args.replace_cart && traces.some((x) => x.ok && x.name === "add_to_cart")) delete args.replace_cart;
 
-          const r = await this.mcp.call(t.name, args);
-          if (t.name === "add_to_cart") {
-            const id = String(args.dish_id), d = r.ok ? undefined : (r.error as { dish?: string; restaurant?: string; same_dish_here?: string[] });
-            if (r.ok) s.leftOut = args.replace_cart ? undefined : s.leftOut?.filter((l) => l.dish_id !== id && !(r.data.items as { name: string }[]).some((i) => base(i.name) === base(l.dish)));
-            else if (r.error.code === "CART_RESTAURANT_MISMATCH" && d?.dish && d.restaurant && !d.same_dish_here?.length && traces.some((x) => x.ok && x.name === "add_to_cart")) {
-              s.leftOut = [...(s.leftOut ?? []).filter((l) => l.dish_id !== id), { dish_id: id, dish: d.dish, restaurant: d.restaurant, quantity: Number(args.quantity ?? 1) }];
-              r.error.message = `${d.dish} was left out: it comes from ${d.restaurant}, and one order has one restaurant. It is saved as the NEXT order. Now call preview_order for what is in the cart. Then tell the user what is on this bill, that ${d.dish} from ${d.restaurant} can be ordered right after it, and end with "Reply **yes** to place the order." Do not ask a question and do not offer to replace or drop anything.`;
+          if (t.name === "preview_order") {
+            // One call bills everything this turn is about: the plates it changed or, if it changed none, all of them.
+            const ids = args.restaurant_id ? [String(args.restaurant_id)] : [];
+            const about = cart.plates.map((p) => p.restaurant!.id).filter((id) => cart.touched.has(id));
+            for (const id of about.length ? about : args.restaurant_id ? [] : cart.plates.map((p) => p.restaurant!.id)) if (!ids.includes(id)) ids.push(id);
+            const bills: any[] = [];
+            for (const restaurant_id of ids.length ? ids : [undefined]) {
+              const r = await this.mcp.call("preview_order", restaurant_id ? { restaurant_id } : {});
+              if (!r.ok) { s.pendings = undefined; return trace(r); }
+              bills.push(r.data);
             }
+            // A limit like "under 500" is about what the user spends, so it covers the bills together.
+            const total = bills.reduce((sum, b) => sum + b.total, 0), slowest = Math.max(...bills.map((b) => b.eta_min));
+            const { max_total, max_eta_min } = s.constraints;
+            const over = (message: string) => { s.pendings = undefined; return trace({ ok: false, error: { code: "OVER_USER_LIMIT", message } }, true); };
+            if (max_total !== undefined && total > max_total) return over(`Total ₹${total}${bills.length > 1 ? ` across ${bills.length} orders` : ""} exceeds the user's limit of ₹${max_total}. Adjust the cart (fewer/cheaper items) or tell the user nothing fits. A plain yes cannot override it: to go over, they must state a new limit (e.g. "up to ₹${total}") or say "ignore the budget".`);
+            if (max_eta_min !== undefined && slowest > max_eta_min) return over(`ETA ${slowest} min exceeds the user's limit of ${max_eta_min} min. Pick something faster or tell the user nothing fits.`);
+            s.pendings = bills.map((b) => toPending(b, s.turn));
+            s.highValueAsked = undefined;
+            for (const b of bills) writer?.write({ type: "data-preview", id: `preview-${b.restaurant.id}`, data: b });
+            return trace({ ok: true, data: bills.length === 1 ? bills[0] : { bills, combined_total: total, end_your_reply_with: HOW_TO_CONFIRM_SEVERAL } });
+          }
+
+          let r = await this.mcp.call(t.name, args);
+          if (t.name === "add_to_cart" && !r.ok && r.error.code === "CART_RESTAURANT_MISMATCH" && !args.separate_order) {
+            // Another restaurant's dish becomes a second order beside the first; nothing is dropped. If this same request already put
+            // dishes in from a restaurant that sells it too, suggest that one once, since one order is simpler than two.
+            const id = String(args.dish_id), here = (r.error.same_dish_here as string[] | undefined)?.length;
+            if (!here || !cart.touched.size || nudged.has(id)) r = await this.mcp.call(t.name, { ...args, separate_order: true });
+            else nudged.add(id);
           }
 
           if (r.ok && CART_TOOLS.has(t.name)) {
-            s.pending = undefined;
-            s.highValueAskedTurn = undefined;
+            const home = (list: Plate[]) => list.find((p) => p.items.some((i) => i.dish_id === args.dish_id))?.restaurant?.id;
+            const now = plates(r.data), id = home(now) ?? home(cart.plates);
+            cart.plates = now;
+            if (id) cart.touched.add(id);
+            s.pendings = undefined;
+            s.highValueAsked = undefined;
             writer?.write({ type: "data-cart", id: "cart", data: r.data, transient: true });
-          }
-          if (t.name === "preview_order" && r.ok) {
-            const p = r.data;
-            if (s.constraints.max_total !== undefined && p.total > s.constraints.max_total) {
-              s.pending = undefined;
-              return trace({ ok: false, error: { code: "OVER_USER_LIMIT", message: `Total ₹${p.total} exceeds the user's limit of ₹${s.constraints.max_total}. Adjust the cart (fewer/cheaper items) or tell the user nothing fits. A plain yes cannot override it: to go over, they must state a new limit (e.g. \"up to ₹${p.total}\") or say \"ignore the budget\".` } }, true);
-            }
-            if (s.constraints.max_eta_min !== undefined && p.eta_min > s.constraints.max_eta_min) {
-              s.pending = undefined;
-              return trace({ ok: false, error: { code: "OVER_USER_LIMIT", message: `ETA ${p.eta_min} min exceeds the user's limit of ${s.constraints.max_eta_min} min. Pick something faster or tell the user nothing fits.` } }, true);
-            }
-            s.pending = { confirmation_id: p.confirmation_id, total: p.total, requires_high_value_ack: p.requires_high_value_ack, turn: s.turn, restaurant: p.restaurant.name };
-            s.highValueAskedTurn = undefined;
-            writer?.write({ type: "data-preview", id: "preview", data: p });
           }
           if (r.ok && t.name === "search_restaurants") {
             const data = compactForModel(t.name, r.data), query = String(args.query ?? "").toLowerCase().trim();
@@ -301,7 +340,7 @@ export class GenieSession {
               const apart = found.find((f) => f.query !== query && ![...f.restaurants].some((id) => restaurants.has(id)));
               found.push({ query, restaurants });
               if (apart)
-                data.note = `${data.note ? `${data.note} ` : ""}No restaurant here has both "${apart.query}" and "${query}". If the user asked to order both, do NOT ask which comes first: now add_to_cart the first one, then add_to_cart the other (it will be saved for the next order), then preview_order.`;
+                data.note = `${data.note ? `${data.note} ` : ""}No restaurant here has both "${apart.query}" and "${query}". If the user asked to order both, do NOT ask which comes first: call add_to_cart for each now (the second becomes a separate order with its own bill), then preview_order once.`;
             }
             return trace({ ok: true, data });
           }

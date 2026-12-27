@@ -77,7 +77,7 @@ async function runIntent(intent: Intent): Promise<Result> {
         break;
       }
       // ----- scripted user -----
-      if (genie.state.pending) {
+      if (genie.state.pendings?.length) {
         msg = r.kind === "high_value_recheck" ? "yes, I'm sure" : "yes";
         continue;
       }

@@ -2,6 +2,8 @@
 import { GenieSession, TwiggyMcp } from "@twiggy/agent";
 const BASE = process.env.TWIGGY_API_URL ?? "http://localhost:4000";
 type Ctx = { say: (t: string) => Promise<string>; cart: () => Promise<any>; orders: () => Promise<any[]>; add: (id: string, q?: number) => Promise<any>; log: string[] };
+const plates = (c: any): any[] => [c, ...c.other_orders].filter((p) => p.items.length);
+const names = (p: any[]) => JSON.stringify(p.map((x) => [x.restaurant.name, ...x.items.map((i: any) => `${i.quantity} ${i.name}`)]));
 const must = (c: unknown, why: string) => { if (!c) throw new Error(why); };
 
 const scenarios: [string, object, (c: Ctx) => Promise<void>][] = [
@@ -45,26 +47,33 @@ const scenarios: [string, object, (c: Ctx) => Promise<void>][] = [
       await c.say("yes"); must((await c.orders()).length === n, `round ${n}: not ordered`);
     }
   }],
-  ["two dishes, two restaurants: first is billed, second becomes the next order", { diet: "veg", city: "Bengaluru" }, async (c) => {
+  ["two dishes, two restaurants: two bills, a bare yes asks which, then each is placed", { diet: "veg", city: "Bengaluru" }, async (c) => {
     await c.say("what food do you have?");
-    let t = await c.say("One medu vada and one rasmalai large, please.");
-    if (!(await c.cart()).items.length) t += await c.say("yes"); // it may offer first; that yes must not order anything
-    must((await c.orders()).length === 0, "ordered before a bill"); const cart = await c.cart();
-    must(cart.items.length === 1, `cart: ${JSON.stringify(cart.items.map((i: any) => i.name))}`); must(!/replace/i.test(t), "offered a pointless replace");
-    const first = cart.items[0].name; const second = /vada/i.test(first) ? /rasmalai/i : /vada/i; must(second.test(t), "did not mention the dish left out");
-    await c.say("yes"); must((await c.orders()).length === 1, "first order not placed");
-    await c.say("order it next"); must(second.test((await c.cart()).items[0]?.name ?? ""), "second dish not in the cart"); await c.say("yes"); must((await c.orders()).length === 2, "second order not placed");
+    await c.say("One medu vada and one rasmalai large, please."); const p = plates(await c.cart());
+    must(p.length === 2 && p.every((x) => x.items.length === 1), `plates: ${names(p)}`); must((await c.orders()).length === 0, "ordered before a yes");
+    await c.say("yes"); must((await c.orders()).length === 0, "a bare yes with two bills placed something");
+    await c.say(p[1].restaurant.name); must((await c.orders()).length === 1 && plates(await c.cart()).length === 1, "naming one did not place exactly that one");
+    await c.say("yes"); must((await c.orders()).length === 2 && plates(await c.cart()).length === 0, "second order not placed on its own yes");
+  }],
+  ["two bills, one 'yes to both'", { diet: "veg", city: "Bengaluru" }, async (c) => {
+    await c.say("get me one medu vada and one rasmalai large"); must(plates(await c.cart()).length === 2, "not two plates");
+    await c.say("yes to both"); const o = await c.orders(); must(o.length === 2 && o.every((x) => x.items.length === 1), `orders: ${o.length}`);
+  }],
+  ["a spending limit covers both bills together", { diet: "veg", city: "Bengaluru" }, async (c) => {
+    await c.say("one medu vada and one rasmalai large, keep everything under 300 in total"); await c.say("yes to both"); await c.say("yes");
+    const spent = (await c.orders()).reduce((s, o) => s + o.total, 0); must(spent <= 300, `spent ₹${spent}`);
   }],
   ["three dishes from one restaurant all land in the cart", { diet: "veg", city: "Bengaluru" }, async (c) => {
     await c.say("one masala dosa, one idli sambar and two medu vada from Sweet Corner 85"); const cart = await c.cart(); must(cart.items.length === 3 && cart.item_count === 4, `cart: ${JSON.stringify(cart.items.map((i: any) => [i.name, i.quantity]))}`);
   }],
-  ["three dishes without naming a restaurant, after an earlier mixed request", { diet: "veg", city: "Bengaluru" }, async (c) => {
-    await c.say("One medu vada and one rasmalai large, please."); await c.say("yes");
-    await c.say("now get me one masala dosa, one idli sambar and two medu vada from the same place"); const cart = await c.cart();
-    must(cart.items.length === 3 && cart.item_count === 4, `cart: ${JSON.stringify(cart.items.map((i: any) => [i.name, i.quantity]))}`);
+  ["more dishes for the first restaurant after a mixed request", { diet: "veg", city: "Bengaluru" }, async (c) => {
+    await c.say("One medu vada and one rasmalai large, please."); await c.say("yes to both"); must((await c.orders()).length === 2, "mixed request not ordered");
+    await c.say("now get me one masala dosa, one idli sambar and two medu vada from Sweet Corner 85"); const p = plates(await c.cart());
+    must(p.length === 1 && p[0].items.length === 3 && p[0].item_count === 4, `cart: ${names(p)}`);
   }],
   ["leftover cart from another restaurant is never dropped without asking", { diet: "veg", city: "Bengaluru" }, async (c) => {
-    await c.add("D2118"); await c.say("get me one rasmalai"); must((await c.cart()).items.some((i: any) => i.dish_id === "D2118"), "dosa was silently dropped");
+    await c.add("D2118"); await c.say("get me one rasmalai"); const p = plates(await c.cart()); must(p.some((x) => x.items.some((i: any) => i.dish_id === "D2118")), "dosa was silently dropped"); must(p.length === 2, `rasmalai not added: ${names(p)}`);
+    await c.say("yes"); const o = await c.orders(); must(o.length <= 1 && !o.some((x) => x.items.some((i: any) => i.dish_id === "D2118")), "the leftover dosa was ordered without being asked for");
   }],
   ["hinglish", { diet: "veg", city: "Bengaluru" }, async (c) => {
     await c.say("kuch chatpata order karo, 300 ke andar"); // The first "haan" may answer a list of options; only one that answers a preview may order.
