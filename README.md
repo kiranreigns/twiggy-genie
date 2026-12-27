@@ -14,6 +14,16 @@ Twiggy Genie lets you order food from any AI assistant over MCP, or from Twiggy'
 
 The API is on a free plan that sleeps when idle, so the first request can take about a minute.
 
+**Test logins** for the live web app. The password for all three is `twiggy-test-2026`.
+
+| Email | Diet | Allergy | City | Budget |
+|---|---|---|---|---|
+| `test-veg@twiggy.test` | Vegetarian | Peanut | Bengaluru | ₹500 |
+| `test-jain@twiggy.test` | Jain | None | Mumbai | ₹400 |
+| `test-nonveg@twiggy.test` | Non-vegetarian | Shellfish | Hyderabad | ₹2,500 |
+
+These accounts are shared, so you may see someone else's chat or plate. Sign up for a private one. On your own computer, sign up first: these logins exist only on the live app.
+
 The project has three pieces. [ARCHITECTURE.md](ARCHITECTURE.md) explains how they fit together and why.
 
 | Piece | What it is | Where |
@@ -21,6 +31,29 @@ The project has three pieces. [ARCHITECTURE.md](ARCHITECTURE.md) explains how th
 | **Twiggy Commerce API** | Restaurants, menus, carts, orders and an order-status simulator, seeded from the dataset (120 restaurants, 3,000 dishes, ids unchanged). | `apps/server`, `packages/domain`, `packages/db` |
 | **Twiggy MCP server** | Remote **Streamable HTTP** server at **`/mcp`**, with a bearer token per user and typed input and output schemas. | `apps/server/src/mcp.ts` |
 | **Genie** | Next.js web agent: streaming chat, a readable tool-call trace, a live plate (tap to swap, budget ring, undo), one-tap reorder and live order tracking. It calls the **same MCP tools** over HTTP. | `apps/web`, `packages/agent` |
+
+---
+
+## Feature status
+
+| Feature | Status |
+|---|---|
+| Sign up, log in, and a profile with address, diet, allergens and budget | Done |
+| Search with filters and delivery time, menus, carts, order stages and simulator | Done |
+| MCP server: 8 required tools, typed inputs and outputs, a token per user | Done |
+| Genie: multi-turn ordering, one clarifying question, a bill and a "yes" before every order | Done |
+| Guardrails in code: allergens, diet, above ₹2,000, injected text | Done |
+| Evals on all 40 sample requests, plus 20 scenarios | Done ([results](#evals)) |
+| Streaming replies with a readable tool trace | Done |
+| "My usual" from past orders | Done |
+| Live order tracking in the chat | Done |
+| Hinglish | Done |
+| Voice: speak an order, hear replies | Built. Transcription is tested with a recorded clip, not yet with a live microphone |
+| Sign-in from ChatGPT and Claude (OAuth) | Built. Tested with the official MCP client, not yet from those apps |
+| Orders from up to three restaurants at once, dish swaps, undo, reorder | Done |
+| Suggestions by time of day | Done |
+| Suggestions by weather | Not built |
+| Group orders from a shared link | Not built |
 
 ---
 
@@ -250,7 +283,7 @@ Full transcripts: `evals/results/final-run-a.json`, `final-run-b.json` and `fina
 
 ## Architecture
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the system diagram, order flow, data model, and design decisions with their costs.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the system diagram, order flow, data model and trade-offs.
 
 ### Configuration (`.env`)
 

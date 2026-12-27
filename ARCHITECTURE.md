@@ -8,19 +8,40 @@ Twiggy Genie takes food orders from any AI assistant over MCP and from its own w
 
 ## System overview
 
-```
-            ┌─────────────── Claude / ChatGPT / Cursor / Inspector ───────────────┐
-            │                                                                     │ Bearer tg_…
- Browser ──▶ apps/web (Next.js)                                                    ▼
-   │         ├─ /api/chat  ── packages/agent (Genie: AI SDK + guard layer) ──▶ POST /mcp ─┐
-   │         └─ /api/*     ── same-origin proxy (cookie session, SSE passthrough) ──┐     │
-   │                                                                              ▼     ▼
-   └──────── SSE order events ◀──────────────────────────── apps/server (Fastify) ──────────
-                                                              ├─ REST: auth, profile, tokens, cart, orders, conversations
-                                                              ├─ MCP: 8 required tools + 3 extras (stateless Streamable HTTP)
-                                                              ├─ OAuth 2.1 sign-in for assistants
-                                                              ├─ simulator worker + LISTEN/NOTIFY fan-out
-                                                              └─ packages/domain ── packages/db (Drizzle) ── Postgres
+```mermaid
+flowchart TB
+    browser["Browser"]
+    assistants["ChatGPT, Claude, Cursor, MCP Inspector"]
+    openai["OpenAI<br/>gpt-4.1-mini, speech to text"]
+
+    subgraph vercel["Vercel: apps/web (Next.js)"]
+        ui["Chat, live plate, order tracking"]
+        genie["Genie agent and guard layer<br/>packages/agent"]
+        proxy["Same-origin proxy<br/>/api/*"]
+    end
+
+    subgraph render["Render: apps/server (Fastify, one container)"]
+        mcp["/mcp<br/>8 required tools and 3 extras"]
+        rest["REST, sign-in and live events"]
+        sim["Order simulator"]
+        domain["Domain rules<br/>packages/domain"]
+    end
+
+    db[("Supabase<br/>Postgres")]
+
+    browser --> ui
+    ui -->|"messages"| genie
+    ui -->|"plate, profile, orders"| proxy
+    genie <-->|"prompts and tool choices"| openai
+    genie -->|"15-minute token"| mcp
+    assistants -->|"bearer token or OAuth"| mcp
+    proxy -->|"session cookie"| rest
+    mcp --> domain
+    rest --> domain
+    sim --> domain
+    domain --> db
+    db -.->|"NOTIFY: order moved on"| rest
+    rest -.->|"live updates (SSE), via the proxy"| browser
 ```
 
 | Part | Job | Must not |
@@ -120,7 +141,7 @@ The server stores the conversation, the open bills and the limits you stated. Th
 
 Vercel runs the web app, Render runs the API as one Docker container, and Supabase runs Postgres. The API needs a long-running process for the simulator and live updates, so it isn't on serverless functions.
 
-## Decisions and their costs
+## Trade-offs
 
 | Decision | Why | Cost |
 |---|---|---|
