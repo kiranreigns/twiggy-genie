@@ -61,6 +61,15 @@ describe("OAuth sign-in", () => {
     expect((await post("/api/me/tokens", {}, bearer)).status).toBe(401);
   });
 
+  it("tells assistants they can stay signed in", async () => {
+    const meta = async (path: string) => ((await (await fetch(`${BASE}/.well-known/${path}`)).json()) as any).scopes_supported;
+    expect(await meta("oauth-authorization-server")).toEqual(["orders", "offline_access"]);
+    expect(await meta("oauth-protected-resource/mcp")).toEqual(["orders"]);
+    const { body } = await form((await connect(await session())).exchange);
+    expect(body.scope).toBe("orders offline_access");
+    expect(body.refresh_token).toBeTruthy();
+  });
+
   it("uses a code once, and ends the connection if it is used again", async () => {
     const c = await connect(await session());
     const wrong = await form({ ...c.exchange, code_verifier: pkce().verifier });

@@ -6,6 +6,8 @@ import { requireUser } from "./auth";
 import type { AppContext } from "./context";
 
 const SCOPE = "orders";
+/** Every connection gets a refresh token. ChatGPT looks for this scope to know it can stay signed in. It isn't a permission on /mcp, so only the sign-in side lists it. */
+const GRANTED = [SCOPE, "offline_access"];
 const text = z.string().max(2000);
 const AuthorizeQuery = z.object({
   client_id: text, redirect_uri: text, response_type: text.optional(), state: text.optional(), scope: text.optional(),
@@ -31,7 +33,7 @@ export function registerOAuthRoutes(app: FastifyInstance, ctx: AppContext) {
     authorization_endpoint: `${issuer}/oauth/authorize`,
     token_endpoint: `${issuer}/oauth/token`,
     registration_endpoint: `${issuer}/oauth/register`,
-    scopes_supported: [SCOPE],
+    scopes_supported: GRANTED,
     response_types_supported: ["code"],
     grant_types_supported: ["authorization_code", "refresh_token"],
     token_endpoint_auth_methods_supported: ["none"],
@@ -103,7 +105,7 @@ export function registerOAuthRoutes(app: FastifyInstance, ctx: AppContext) {
     const c = await oauth.register(p.data.client_name, p.data.redirect_uris);
     return reply.status(201).header("Cache-Control", "no-store").send({
       client_id: c.id, client_id_issued_at: Math.floor(c.createdAt.getTime() / 1000), client_name: c.name, redirect_uris: c.redirectUris,
-      grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none", scope: SCOPE,
+      grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none", scope: GRANTED.join(" "),
     });
   });
 
@@ -127,7 +129,7 @@ export function registerOAuthRoutes(app: FastifyInstance, ctx: AppContext) {
         tokens = await oauth.refresh(b.refresh_token, b.client_id);
       } else return fail(reply, "unsupported_grant_type", "Use authorization_code or refresh_token");
       if (!tokens) return fail(reply, "invalid_grant", "The code or refresh token is invalid, expired or already used");
-      return reply.header("Cache-Control", "no-store").send({ ...tokens, token_type: "Bearer", scope: SCOPE });
+      return reply.header("Cache-Control", "no-store").send({ ...tokens, token_type: "Bearer", scope: GRANTED.join(" ") });
     });
   });
 }
