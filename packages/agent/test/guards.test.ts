@@ -41,7 +41,12 @@ describe("extractConstraints", () => {
       expect(extractConstraints(t, a).avoid_allergens).toEqual(["dairy"]);
     }
   });
+  it.each(["kuch chatpata order karo, 300 ke andar", "300 rupaye se kam", "₹300 tak kuch meetha", "300 rupees or less", "biryani, 300 max", "Rs 300 ke niche"])("reads the budget in %j", (text) => {
+    expect(extractConstraints(text).max_total).toBe(300);
+  });
   it("does not confuse minutes with money", () => {
+    for (const t of ["30 minute ke andar", "30 min tak", "45 minutes or less", "10 baje tak"]) expect(extractConstraints(t).max_total).toBeUndefined();
+    expect(extractConstraints("30 minute ke andar").max_eta_min).toBe(30);
     expect(extractConstraints("under 40 minutes").max_total).toBeUndefined();
   });
 });

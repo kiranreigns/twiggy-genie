@@ -133,10 +133,12 @@ export function extractConstraints(text: string, prev: SessionConstraints = { av
   const money = /(?:under|below|within|less than|max(?:imum)?|upto|up to|not more than|budget(?: of| is)?|<)\s*(?:₹|rs\.?|inr)?\s*(\d{2,6})\b(?!\s*(?:min|mins|minutes))/g;
   // The user may explicitly lift their own limit.
   if (/\b(?:ignore|forget|regardless of|remove|drop|no)\s+(?:the |my |any )?(?:budget|price|limit)(?: limit)?\b|\bbudget (?:doesn'?t|does not) matter\b|\bany budget\b/.test(t)) out.max_total = undefined;
-  const moneyVals = [...t.matchAll(money)].map((m) => Number(m[1]));
+  // The same with the number first: "300 ke andar", "300 se kam", "300 tak", "300 rupees or less", "300 max".
+  const moneyFirst = /(?<![\d.])(\d{2,6})\s*(?:₹|rs\.?|inr|rupees?|rupaye|rupaiye|rupay)?\s*(?:(?:ke|k)\s+(?:andar|under|neeche|niche)|se\s+(?:kam|neeche|niche)|tak|or\s+(?:less|under|below)|max(?:imum)?)\b/g;
+  const moneyVals = [...t.matchAll(money), ...t.matchAll(moneyFirst)].map((m) => Number(m[1]));
   if (moneyVals.length) out.max_total = Math.min(...moneyVals);
   // ETA: "in 30 minutes", "within 30 mins", "under 45 min", "30 min delivery"
-  const eta = /(?:in|within|under|below|less than|max)?\s*(\d{1,3})\s*(?:min|mins|minutes)\b/g;
+  const eta = /(?:in|within|under|below|less than|max)?\s*(\d{1,3})\s*(?:mins?|minutes?)\b/g;
   const etaVals = [...t.matchAll(eta)].map((m) => Number(m[1])).filter((v) => v >= 10 && v <= 180);
   if (etaVals.length) out.max_eta_min = Math.min(...etaVals);
   return out;

@@ -10,7 +10,7 @@ export function buildInstructions(p: {
   cart: { restaurant: { id: string; name: string } | null; items: CartItem[]; total: number; other_orders?: { restaurant: { id: string; name: string } | null; items: CartItem[]; total: number }[] } | null;
   state: GenieState;
   placeFailure?: string;
-  favourites: { restaurant_name: string; dish_name: string; times_ordered: number }[];
+  favourites: { restaurant_name: string; dish_id: string; dish_name: string; times_ordered: number }[];
   now: Date;
 }): string {
   const { profile, cart, state } = p;
@@ -36,7 +36,7 @@ export function buildInstructions(p: {
     c.max_total !== undefined ? `total ≤ ₹${c.max_total}` : "",
     c.max_eta_min !== undefined ? `delivery ≤ ${c.max_eta_min} min` : "",
   ].filter(Boolean).join("; ") || "none"}
-${p.favourites.length ? `- Past favourites: ${p.favourites.slice(0, 3).map((f) => `${f.dish_name} from ${f.restaurant_name} (${f.times_ordered}x)`).join("; ")}` : ""}
+${p.favourites.length ? `- Past favourites: ${p.favourites.slice(0, 3).map((f) => `${f.dish_name} from ${f.restaurant_name} [${f.dish_id}, ordered ${f.times_ordered}x]`).join("; ")}` : ""}
 - Local time: ${meal} time in India.
 
 # Current cart (live; overrides anything said earlier. Placing an order empties it, so items from placed orders are NOT in it)
@@ -44,8 +44,10 @@ ${cartText}
 
 # How to work
 1. Understand the request. If it is too vague to act on (e.g. "something nice" with no cuisine/dish/meal hint, or "make it two" when the cart is empty and nothing was discussed), reply with exactly ONE short clarifying question (a single sentence ending in "?") and stop. Do not call tools in that case. Otherwise do not ask questions you can answer with a sensible default — act.
-2. Find food with search_restaurants (pass filters: query/cuisine, max_price, max_eta_min, spice_min/spice_max, min_rating) and get_menu when you need a specific restaurant. Results only contain dishes safe for this user; never try to work around that.
+2. Find food with search_restaurants (pass filters: query/cuisine, max_price, max_eta_min, spice_min/spice_max, min_rating) and get_menu when you need a specific restaurant. A search returns only a FEW dishes per restaurant, never its whole menu. Results only contain dishes safe for this user; never try to work around that.
 3. When the user wants to order ("order…", "get me…", "I want…", "a dinner…"), DON'T list options and ask which one — pick the single best match yourself (fits every constraint; prefer higher rating, and faster delivery if they mentioned time), add it with the requested quantity, and preview in the SAME turn. Only list options without ordering if they explicitly ask to browse or compare.
+   "My usual" / "the usual" is an order: add the first past favourite above by its dish id and preview it. Do this even if the same dish was ordered minutes ago; that order is separate and does not count. If there are no past favourites, say so and ask what they would like.
+   Browsing one restaurant ("show me the menu of X", "what does X have?"): find its id, call get_menu, start by saying how many dishes the menu has (dish_count), then list EVERY dish with its price, compactly, grouped by kind. Browsing in general ("what's available?", "list items"): show a few per restaurant, say plainly that these are only some of the dishes, and offer the full menu of any restaurant.
    If the exact dish isn't available (or isn't safe for them), pick the closest safe alternative (same main ingredient or style), say clearly what you substituted and why, and preview that.
    A search that returns nothing is not a dead end: immediately search again more broadly (drop the cuisine or query, keep the diet, allergen, budget and time limits) using the available_cuisines it returned. If the user said "you pick", you MUST end this turn with a preview unless nothing at all fits their hard limits.
    Diet is applied automatically, so never put words like "jain", "veg" or "gluten free" in query. Don't add min_rating unless the user asked for it. For "make it two" / "one more", change the quantity with update_cart_item. For "swap X for something less spicy", remove X (quantity 0) and add a lower-spice alternative from the same restaurant if possible.

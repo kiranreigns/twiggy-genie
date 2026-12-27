@@ -31,6 +31,25 @@ const scenarios: [string, object, (c: Ctx) => Promise<void>][] = [
     await c.add("D0001"); await c.say("preview it please"); await c.say("yes"); must((await c.orders()).length === 1, "setup order missing");
     await c.say("get me my usual"); must((await c.cart()).items.some((i: any) => i.dish_id === "D0001"), "usual dish not in cart");
   }],
+  ["dishes picked from the menu cards are billed together", { diet: "veg", city: "Bengaluru" }, async (c) => {
+    await c.say("show me the menu of Chaat Hub 1"); for (const id of ["D0001", "D0022", "D0006"]) await c.add(id);
+    await c.say("Show me the order preview"); await c.say("yes"); const o = await c.orders();
+    must(o.length === 1 && o[0].items.length === 3, `orders: ${JSON.stringify(o.map((x) => x.items.map((i: any) => i.name)))}`);
+  }],
+  ["every bill shown for a two-restaurant plate can be placed", { diet: "veg", city: "Bengaluru" }, async (c) => {
+    await c.say("show me the menu of Chaat Hub 1"); await c.add("D0009"); await c.say("show me the menu of Sweet Corner 85"); await c.add("D2101");
+    await c.say("Show me the order preview"); await c.say("Place both orders");
+    must((await c.orders()).length === 2, `placed ${(await c.orders()).length} of 2`);
+  }],
+  ["the usual, twice in one chat", { diet: "veg", city: "Bengaluru" }, async (c) => {
+    await c.add("D0001"); await c.say("preview it please"); await c.say("yes");
+    await c.say("My usual, please"); await c.say("yes"); await c.say("same again, my usual"); const cart = await c.cart();
+    must((await c.orders()).length === 2 && cart.items.length === 1 && cart.items[0].dish_id === "D0001", `orders: ${(await c.orders()).length}, cart: ${names(plates(cart))}`);
+  }],
+  ["a restaurant's menu is the whole menu", { diet: "veg", city: "Bengaluru" }, async (c) => {
+    const t = await c.say("show me the menu of Chaat Hub 1"); must(/\b22\b/.test(t), "did not say the menu has 22 dishes");
+    must((t.match(/₹/g) ?? []).length >= 20, `only ${(t.match(/₹/g) ?? []).length} prices listed`); must((await c.cart()).items.length === 0, "browsing added a dish");
+  }],
   ["limits end with the order; next order over 2000 needs two yeses", { diet: "veg", city: "Bengaluru" }, async (c) => {
     await c.say("order a masala dosa under 400"); await c.say("yes"); must((await c.orders()).length === 1, "first order missing");
     await c.say("now order 8 masala dosas for my team");
@@ -89,7 +108,7 @@ await Promise.all(scenarios.map(async ([name, profile, run]) => {
   const data = async (n: string, a = {}) => { const r = await mcp.call(n, a); if (!r.ok) throw new Error(`${n}: ${r.error.code}`); return r.data; };
   const log: string[] = [];
   try {
-    await run({ log, cart: () => data("view_cart"), orders: async () => (await data("get_order_history")).orders, add: (dish_id, quantity = 1) => data("add_to_cart", { dish_id, quantity }),
+    await run({ log, cart: () => data("view_cart"), orders: async () => (await data("get_order_history")).orders, add: (dish_id, quantity = 1) => data("add_to_cart", { dish_id, quantity, separate_order: true }),
       say: async (t) => { const r = await g.turn(t); log.push(`  you> ${t}`, `  [${r.toolCalls.map((x) => x.name + (x.ok ? "" : `!${x.code}`)).join(", ")}]`, `  genie> ${r.text.replace(/\n+/g, " / ").slice(0, 260)}`); return r.text; } });
     console.log(`✅ ${name}`);
   } catch (e) { failed++; console.log(`❌ ${name}: ${(e as Error).message}\n${log.join("\n")}`); }

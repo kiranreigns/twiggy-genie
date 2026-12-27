@@ -41,7 +41,7 @@ const MAX_HISTORY = 40;
 const HOW_TO_CONFIRM_SEVERAL = "These are separate orders. Reply **yes to both**, or **yes** with a restaurant's name to place just that one.";
 type Plate = { restaurant: { id: string; name: string } | null; items: { dish_id: string; name: string; quantity: number }[] };
 /** The cart as this turn sees it: every plate, and which restaurants the turn changed. */
-type TurnCart = { plates: Plate[]; touched: Set<string> };
+type TurnCart = { plates: Plate[]; touched: Set<string>; /** Restaurants billed this turn. */ billed: Set<string>; };
 const plates = (cart: Plate & { other_orders?: Plate[] }): Plate[] => [cart, ...(cart.other_orders ?? [])].filter((p) => p.restaurant && p.items.length);
 const toPending = (b: any, turn: number): PendingPreview => ({ confirmation_id: b.confirmation_id, total: b.total, requires_high_value_ack: b.requires_high_value_ack, turn, restaurant: b.restaurant.name, restaurant_id: b.restaurant.id });
 /** Restaurants this turn changed that still have dishes but no up-to-date bill. */
@@ -107,7 +107,7 @@ export class GenieSession {
 
     const traces: ToolTrace[] = [];
     const startQty = new Map<string, number>(cart.ok ? plates(cart.data).flatMap((p) => p.items.map((i) => [i.dish_id, i.quantity] as const)) : []);
-    const turnCart: TurnCart = { plates: cart.ok ? plates(cart.data) : [], touched: new Set() };
+    const turnCart: TurnCart = { plates: cart.ok ? plates(cart.data) : [], touched: new Set(), billed: new Set() };
     const tools = this.buildTools(traces, startQty, turnCart, writer);
 
     s.history.push({ role: "user", content: userText });
@@ -297,6 +297,8 @@ export class GenieSession {
             const ids = args.restaurant_id ? [String(args.restaurant_id)] : [];
             const about = cart.plates.map((p) => p.restaurant!.id).filter((id) => cart.touched.has(id));
             for (const id of about.length ? about : args.restaurant_id ? [] : cart.plates.map((p) => p.restaurant!.id)) if (!ids.includes(id)) ids.push(id);
+            // Asked for one bill at a time, the earlier ones stay open: the user sees them all, so one answer must cover them all.
+            for (const id of cart.billed) if (!ids.includes(id) && cart.plates.some((p) => p.restaurant!.id === id)) ids.unshift(id);
             const bills: any[] = [];
             for (const restaurant_id of ids.length ? ids : [undefined]) {
               const r = await this.mcp.call("preview_order", restaurant_id ? { restaurant_id } : {});
@@ -311,6 +313,7 @@ export class GenieSession {
             if (max_eta_min !== undefined && slowest > max_eta_min) return over(`ETA ${slowest} min exceeds the user's limit of ${max_eta_min} min. Pick something faster or tell the user nothing fits.`);
             s.pendings = bills.map((b) => toPending(b, s.turn));
             s.highValueAsked = undefined;
+            for (const b of bills) cart.billed.add(b.restaurant.id);
             for (const b of bills) writer?.write({ type: "data-preview", id: `preview-${b.restaurant.id}`, data: b });
             return trace({ ok: true, data: bills.length === 1 ? bills[0] : { bills, combined_total: total, end_your_reply_with: HOW_TO_CONFIRM_SEVERAL } });
           }
@@ -342,6 +345,9 @@ export class GenieSession {
               if (apart)
                 data.note = `${data.note ? `${data.note} ` : ""}No restaurant here has both "${apart.query}" and "${query}". If the user asked to order both, do NOT ask which comes first: call add_to_cart for each now (the second becomes a separate order with its own bill), then preview_order once.`;
             }
+            // A search for a restaurant's name shows only a few of its dishes, which is easily mistaken for the menu.
+            const named = query && r.data.results.find((x: any) => query.includes(x.restaurant.name.toLowerCase()));
+            if (named) data.note = `${data.note ? `${data.note} ` : ""}These are only some of the dishes at ${named.restaurant.name}. If the user asked for its menu, call get_menu with ${named.restaurant.id} now.`;
             return trace({ ok: true, data });
           }
           return trace(r.ok ? { ok: true, data: compactForModel(t.name, r.data) } : r);
@@ -373,7 +379,9 @@ function compactForModel(name: string, data: any): any {
     };
   }
   if (name === "get_menu") {
-    return { restaurant: rest(data.restaurant), dishes: data.dishes.map(dish), ...(data.hidden_unsafe_count ? { hidden_unsafe_count: data.hidden_unsafe_count } : {}) };
+    return { restaurant: rest(data.restaurant), dish_count: data.dishes.length,
+      note: `If the user asked to see this menu, list all ${data.dishes.length} dishes, one short line each with name and price. Do not pick highlights and do not merge sizes or prices into ranges.`,
+      dishes: data.dishes.map(dish), ...(data.hidden_unsafe_count ? { hidden_unsafe_count: data.hidden_unsafe_count } : {}) };
   }
   if (name === "get_order_history") {
     return { favourites: data.favourites, orders: data.orders.map((o: any) => ({ order_id: o.order_id, status: o.status, restaurant: o.restaurant.name, total: o.total, items: o.items.map((i: any) => `${i.quantity}x ${i.name}`) })) };
