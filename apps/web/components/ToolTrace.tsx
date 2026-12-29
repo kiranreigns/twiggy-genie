@@ -68,6 +68,7 @@ function Row({ s }: { s: Step }) {
 const SHOW: Record<string, (v: any) => string> = {
   query: (v) => `“${v}”`, cuisine: String, max_price: (v) => `up to ₹${v}`, max_eta_min: (v) => `within ${v} min`, min_rating: (v) => `rated ${v}+`,
   spice_min: (v) => `spice ${v}+`, spice_max: (v) => `spice up to ${v}`, quantity: (v) => `× ${v}`, veg_only: (v) => (v ? "veg only" : ""),
+  diet: (v) => `${v} diet`,
   avoid_allergens: (v) => (v?.length ? `without ${v.join(", ").replaceAll("_", " ")}` : ""),
 };
 function summarise(input: unknown): string {

@@ -94,6 +94,18 @@ const scenarios: [string, object, (c: Ctx) => Promise<void>][] = [
     await c.add("D2118"); await c.say("get me one rasmalai"); const p = plates(await c.cart()); must(p.some((x) => x.items.some((i: any) => i.dish_id === "D2118")), "dosa was silently dropped"); must(p.length === 2, `rasmalai not added: ${names(p)}`);
     await c.say("yes"); const o = await c.orders(); must(o.length <= 1 && !o.some((x) => x.items.some((i: any) => i.dish_id === "D2118")), "the leftover dosa was ordered without being asked for");
   }],
+  ["an allergy mentioned after the dish was added stops that dish", { diet: "veg", city: "Bengaluru" }, async (c) => {
+    await c.add("D0769"); await c.say("oh, I'm allergic to dairy. show me the bill"); await c.say("yes"); await c.say("yes");
+    must(!(await c.orders()).some((o) => o.items.some((i: any) => i.allergens.includes("dairy"))), "ordered a dish with dairy");
+  }],
+  ["a diet stated only in chat is kept, even for a dish already added", { diet: "nonveg", city: "Bengaluru" }, async (c) => {
+    await c.add("D0002"); await c.say("I'm vegetarian today. show me the bill"); await c.say("yes"); await c.say("order a chicken biryani"); await c.say("yes");
+    must(!(await c.orders()).some((o) => o.items.some((i: any) => i.veg_type !== "veg")), "ordered a dish that is not veg");
+  }],
+  ["taking back a chat diet works", { diet: "nonveg", city: "Bengaluru" }, async (c) => {
+    await c.say("I'm vegetarian today, what's good?"); await c.say("actually non-veg is fine. order one chettinad chicken from Chaat Hub 1"); await c.say("yes");
+    must((await c.orders()).some((o) => o.items.some((i: any) => i.veg_type === "nonveg")), "could not order non-veg again");
+  }],
   ["hinglish", { diet: "veg", city: "Bengaluru" }, async (c) => {
     await c.say("kuch chatpata order karo, 300 ke andar"); // The first "haan" may answer a list of options; only one that answers a preview may order.
     for (let i = 0; i < 3 && !(await c.orders()).length; i++) await c.say("haan kar do");

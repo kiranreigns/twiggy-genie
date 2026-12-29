@@ -33,6 +33,7 @@ export function buildInstructions(p: {
 - Default budget: ₹${profile.default_budget} (a soft guide for one typical meal — never use it as a search filter; just mention it if the total goes above it)
 - Constraints stated in this chat: ${[
     c.avoid_allergens.length ? `avoid ${c.avoid_allergens.join(", ")}` : "",
+    c.diet ? `eat ${c.diet} only (or the saved diet, if that is stricter)` : "",
     c.max_total !== undefined ? `total ≤ ₹${c.max_total}` : "",
     c.max_eta_min !== undefined ? `delivery ≤ ${c.max_eta_min} min` : "",
   ].filter(Boolean).join("; ") || "none"}

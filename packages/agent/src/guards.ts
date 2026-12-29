@@ -2,7 +2,7 @@
  * Deterministic guardrail primitives used by the Genie agent. These run in code, outside the model,
  * so neither the model nor text injected via tool results can talk its way around them.
  */
-import { HIGH_VALUE_THRESHOLD, normaliseAllergen, type Allergen } from "@twiggy/contracts";
+import { HIGH_VALUE_THRESHOLD, normaliseAllergen, type Allergen, type Diet } from "@twiggy/contracts";
 
 /** Phrases that mean "yes, place it". At least one must be present. */
 const YES_PHRASES = [
@@ -98,6 +98,8 @@ export function decideApproval(s: GateState, text: string): GateDecision {
 
 export type SessionConstraints = {
   avoid_allergens: Allergen[];
+  /** A diet stated in chat. The server applies it only if it is stricter than the saved one. Lasts for the conversation. */
+  diet?: Diet;
   /** Budget and ETA limits apply to the order being built; they are cleared once it is placed. */
   max_total?: number;
   max_eta_min?: number;
@@ -106,13 +108,46 @@ export type SessionConstraints = {
 const ALLERGEN_WORDS =
   "peanuts?|groundnuts?|tree ?nuts?|nuts?|cashews?|almonds?|dairy|milk|lactose|cheese|paneer|gluten|wheat|soya?|soybeans?|eggs?|shellfish|prawns?|shrimps?|crabs?|lobsters?";
 
+const DIET_WORDS: [RegExp, Diet][] = [
+  [/^jain$/, "jain"],
+  [/^(?:veg|vegetarian|veggie|shakahari|vegan)$/, "veg"],
+  [/^(?:eggetarian|eggitarian)$/, "eggetarian"],
+  [/^nonveg$/, "nonveg"],
+];
+const DIET = "(jain|vegetarian|veggie|vegan|veg|shakahari|eggetarian|eggitarian|nonveg)\\b";
+const DIET_STATEMENTS = [
+  // "I'm vegetarian", "we are all pure veg today"
+  `\\b(?:i'?m|i am|we'?re|we are)\\s+(?:(?:a|an|all|both|strict|strictly|pure|only|now|today|also|actually|currently|eating)\\s+)*${DIET}`,
+  // "only veg", "I only eat veg", "pure veg", "sirf veg"
+  `(?<!\\bnot )(?<!\\bnot just )\\b(?:only|strictly|pure|sirf)\\s+(?:(?:eat|eating|want|have)\\s+)?${DIET}`,
+  // "veg only", "jain food only"
+  `\\b${DIET}(?:\\s+(?:food|dishes|items|options))?\\s+only\\b`,
+  // "main veg hoon", "hum jain hain", "main shakahari khata hoon"
+  `\\b(?:main|mai|hum)\\s+(?:\\w+\\s+)?${DIET}\\s+(?:hoon|hun|hu|hain|kha)`,
+].map((p) => new RegExp(p, "g"));
+
+/**
+ * A diet the user states about themselves ("I'm vegetarian today", "veg only"), "profile" if they take one back, or undefined.
+ * Naming a dish ("a veg biryani") says nothing about everything else they eat, so it is not a diet.
+ */
+export function statedDiet(text: string): Diet | "profile" | undefined {
+  const t = text.toLowerCase().replace(/’/g, "'").replace(/\bnon[\s-]*veg(?:etarian|gie)?\b/g, "nonveg");
+  const said = new Set<Diet>();
+  for (const re of DIET_STATEMENTS) for (const m of t.matchAll(re)) said.add(DIET_WORDS.find(([w]) => w.test(m[1]!))![1]);
+  if (/\b(?:no|without|avoid|avoiding|don'?t eat|can'?t eat|can'?t have|not eating)\s+(?:any\s+)?nonveg\b/.test(t)) said.add("veg");
+  if (/\b(?:no|without|avoid|avoiding|don'?t eat|can'?t eat|can'?t have|not eating)\s+(?:any\s+)?meat\b/.test(t)) said.add("eggetarian");
+  for (const d of ["jain", "veg", "eggetarian"] as const) if (said.has(d)) return d;
+  const takenBack = said.has("nonveg") || /\bnonveg\s+(?:is\s+|also\s+)*(?:ok|okay|fine|chalega)\b/.test(t) || /\bi(?:'?m| am) not (?:a |an )?(?:jain|veg|vegetarian|vegan|eggetarian)\b/.test(t);
+  return takenBack ? "profile" : undefined;
+}
+
 /**
  * Pulls hard constraints out of a user message.
- * Allergens only ever accumulate (never loosen). Budget / ETA take the user's latest explicit statement:
+ * Allergens only ever accumulate (never loosen). Diet, budget and ETA take the user's latest explicit statement:
  * only the user (never tool/restaurant text) can author these messages, so raising a budget is legitimate.
  */
 export function extractConstraints(text: string, prev: SessionConstraints = { avoid_allergens: [] }): SessionConstraints {
-  const t = text.toLowerCase();
+  const t = text.toLowerCase().replace(/’/g, "'");
   const out: SessionConstraints = { ...prev, avoid_allergens: [...prev.avoid_allergens] };
   const add = (raw: string) => {
     const a = normaliseAllergen(raw.replace(/\s+/g, "_"));
@@ -128,6 +163,10 @@ export function extractConstraints(text: string, prev: SessionConstraints = { av
   for (const re of patterns) for (const m of t.matchAll(re)) add(m[1]!);
   // also "allergic to soy and peanuts"
   for (const m of t.matchAll(new RegExp(`\\ballerg\\w*\\s+(?:to\\s+)?(?:[a-z ]+?)(?:and|,)\\s*(${ALLERGEN_WORDS})\\b`, "g"))) add(m[1]!);
+
+  const diet = statedDiet(text);
+  if (diet) out.diet = diet === "profile" ? undefined : diet;
+  if (diet === "veg" && /\bvegan\b/.test(t)) add("dairy"); // there is no vegan diet in the data; veg without dairy is the closest rule
 
   // budget: "under 300", "below ₹300", "within rs 300", "less than 300", "max 300", "300 rupees or less"
   const money = /(?:under|below|within|less than|max(?:imum)?|upto|up to|not more than|budget(?: of| is)?|<)\s*(?:₹|rs\.?|inr)?\s*(\d{2,6})\b(?!\s*(?:min|mins|minutes))/g;

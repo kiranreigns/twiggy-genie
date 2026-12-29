@@ -1,6 +1,6 @@
 import { openai } from "@ai-sdk/openai";
 import { isStepCount, jsonSchema, streamText, tool, toUIMessageStream, type ModelMessage, type ToolSet, type UIMessageStreamWriter } from "ai";
-import { HIGH_VALUE_THRESHOLD } from "@twiggy/contracts";
+import { HIGH_VALUE_THRESHOLD, type Stated } from "@twiggy/contracts";
 import { asksForAChange, decideApproval, extractConstraints, type GateState, type PendingPreview, type SessionConstraints } from "./guards";
 import { TwiggyMcp, type McpCallResult } from "./mcp-client";
 import { costUsd } from "./pricing";
@@ -161,6 +161,12 @@ export class GenieSession {
     };
   }
 
+  /** Allergies and a diet from the chat, sent with every bill: they may have been said after the dish was added. */
+  private said(): Stated {
+    const { avoid_allergens, diet } = this.state.constraints;
+    return { ...(avoid_allergens.length ? { avoid_allergens } : {}), ...(diet ? { diet } : {}) };
+  }
+
   /** Runs the guarded preview_order and returns the preview as text, or null if there is nothing to preview. */
   private async autoPreview(tools: ToolSet, writer?: UIMessageStreamWriter): Promise<string | null> {
     const toolCallId = `preview-${this.state.turn}`;
@@ -209,14 +215,14 @@ export class GenieSession {
     // Orders still waiting get a fresh bill in this message, so the next yes (or the card's button) is about what is on screen.
     const fresh: any[] = [];
     for (const { restaurant_id, restaurant } of waiting) {
-      const r = await this.mcp.call("preview_order", { restaurant_id });
+      const r = await this.mcp.call("preview_order", { restaurant_id, ...this.said() });
       if (r.ok) fresh.push(r.data);
       else failed.push(`${restaurant}: ${r.error.message}`);
     }
     const open = fresh.map((b) => toPending(b, s.turn));
     if (open.length) s.pendings = open;
-    // Limits belonged to these orders; allergens stay for the whole conversation.
-    if (!open.length) s.constraints = { avoid_allergens: s.constraints.avoid_allergens };
+    // Limits belonged to these orders; allergens and diet stay for the whole conversation.
+    if (!open.length) s.constraints = { avoid_allergens: s.constraints.avoid_allergens, diet: s.constraints.diet };
     writer?.write({ type: "data-cart", id: "cart", data: null, transient: true });
     const text = [
       ...placed.map((o) => {
@@ -263,7 +269,7 @@ export class GenieSession {
       if (hidden.has(t.name)) continue;
       tools[t.name] = tool({
         description: t.description,
-        inputSchema: jsonSchema<Record<string, unknown>>(t.inputSchema as never),
+        inputSchema: jsonSchema<Record<string, unknown>>(modelSchema(t.name, t.inputSchema) as never),
         execute: async (rawArgs: Record<string, unknown>) => {
           const started = Date.now();
           const args = { ...(rawArgs ?? {}) };
@@ -277,6 +283,8 @@ export class GenieSession {
           if (["search_restaurants", "get_menu", "add_to_cart"].includes(t.name) && avoid.length) {
             args.avoid_allergens = [...new Set([...((args.avoid_allergens as string[]) ?? []), ...avoid])];
           }
+          delete args.diet; // only code sets this, from what the user said
+          if (["search_restaurants", "get_menu", "add_to_cart"].includes(t.name) && s.constraints.diet) args.diet = s.constraints.diet;
           if (t.name === "search_restaurants") {
             if (s.constraints.max_eta_min !== undefined) args.max_eta_min = Math.min(Number(args.max_eta_min ?? Infinity), s.constraints.max_eta_min);
             if (s.constraints.max_total !== undefined) args.max_price = Math.min(Number(args.max_price ?? Infinity), s.constraints.max_total);
@@ -301,7 +309,7 @@ export class GenieSession {
             for (const id of cart.billed) if (!ids.includes(id) && cart.plates.some((p) => p.restaurant!.id === id)) ids.unshift(id);
             const bills: any[] = [];
             for (const restaurant_id of ids.length ? ids : [undefined]) {
-              const r = await this.mcp.call("preview_order", restaurant_id ? { restaurant_id } : {});
+              const r = await this.mcp.call("preview_order", { ...(restaurant_id ? { restaurant_id } : {}), ...this.said() });
               if (!r.ok) { s.pendings = undefined; return trace(r); }
               bills.push(r.data);
             }
@@ -356,6 +364,14 @@ export class GenieSession {
     }
     return tools;
   }
+}
+
+/** Hides what code fills in from the chat. A model that guesses a diet misreads its own search results. */
+function modelSchema(tool: string, schema: unknown): unknown {
+  const { properties } = schema as { properties?: Record<string, unknown> };
+  if (!properties) return schema;
+  const kept = Object.fromEntries(Object.entries(properties).filter(([k]) => k !== "diet" && !(tool === "preview_order" && k === "avoid_allergens")));
+  return { ...(schema as object), properties: kept };
 }
 
 /**

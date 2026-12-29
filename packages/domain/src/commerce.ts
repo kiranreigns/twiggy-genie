@@ -5,12 +5,12 @@ import { tables } from "@twiggy/db";
 import {
   DomainError, HIGH_VALUE_THRESHOLD, type CartView, type Diet, type OrderStatus, type OrderView, type PreviewOrderOutput,
   type CartPlate, MAX_RESTAURANTS_PER_CART,
-  type ReorderResult, type SwapOptions,
+  type ReorderResult, type Stated, type SwapOptions,
 } from "@twiggy/contracts";
 import { baseName, type Catalogue, Viewer } from "./catalogue";
 import { similarity } from "./fuzzy";
 import { etaMinutes, haversineKm } from "./geo";
-import { effectiveAllergens, unsafeReasons } from "./policy";
+import { effectiveAllergens, stricterDiet, unsafeReasons } from "./policy";
 import { simulatedRemainingFraction } from "./simulator";
 import type { UserService } from "./users";
 
@@ -30,11 +30,15 @@ export class CommerceService {
   constructor(private db: DB, private catalogue: Catalogue, private users: UserService, private cfg: CommerceConfig) {}
 
   // ---------------- viewer ----------------
-  async viewer(userId: string): Promise<Viewer & { budget: number }> {
+  /** Who is asking: the saved profile, tightened by anything they said in chat. Every safety check reads its rules from here. */
+  async viewer(userId: string, said: Stated = {}): Promise<Viewer & { budget: number }> {
     const u = await this.users.get(userId);
     const a = await this.users.defaultAddress(userId);
     if (!a) throw new DomainError("NO_ADDRESS", "Add a delivery address to your profile first");
-    return { diet: u.diet as Diet, allergens: u.allergens, location: { lat: a.lat, lng: a.lng, city: a.city }, budget: u.defaultBudget };
+    return {
+      diet: stricterDiet(u.diet as Diet, said.diet), allergens: effectiveAllergens(u.allergens, said.avoid_allergens),
+      location: { lat: a.lat, lng: a.lng, city: a.city }, budget: u.defaultBudget,
+    };
   }
 
   // ---------------- cart ----------------
@@ -101,7 +105,7 @@ export class CommerceService {
   }
 
   /** The dish, if this user may order it right now; otherwise throws the reason. Every path into the cart goes through here. */
-  private addable(v: Viewer, dishId: string, extraAvoid: string[] = []) {
+  private addable(v: Viewer, dishId: string) {
     const dish = this.catalogue.dish(dishId);
     if (!dish) throw new DomainError("NOT_FOUND", `Dish ${dishId} not found`);
     const r = this.catalogue.restaurant(dish.restaurantId)!;
@@ -111,8 +115,7 @@ export class CommerceService {
     if (!this.catalogue.isOpenNow(r)) {
       throw new DomainError("RESTAURANT_CLOSED", `${r.name} is closed and cannot take orders right now`);
     }
-    const avoid = effectiveAllergens(v.allergens, extraAvoid);
-    const reasons = unsafeReasons(v.diet, avoid, { veg_type: dish.vegType, jain_friendly: dish.jainFriendly, allergens: dish.allergens });
+    const reasons = unsafeReasons(v.diet, v.allergens, { veg_type: dish.vegType, jain_friendly: dish.jainFriendly, allergens: dish.allergens });
     if (reasons.length) {
       const allergen = reasons.some((x) => x.startsWith("contains"));
       throw new DomainError(allergen ? "ALLERGEN_CONFLICT" : "DIET_VIOLATION", `Cannot add ${dish.name}: ${reasons.join("; ")}`, {
@@ -128,11 +131,11 @@ export class CommerceService {
    */
   async addToCart(
     userId: string,
-    input: { dish_id: string; quantity?: number; replace_cart?: boolean; separate_order?: boolean; avoid_allergens?: string[] },
+    input: { dish_id: string; quantity?: number; replace_cart?: boolean; separate_order?: boolean } & Stated,
   ): Promise<CartView> {
     const qty = input.quantity ?? 1;
-    const v = await this.viewer(userId);
-    const dish = this.addable(v, input.dish_id, input.avoid_allergens);
+    const v = await this.viewer(userId, input);
+    const dish = this.addable(v, input.dish_id);
     const r = this.catalogue.restaurant(dish.restaurantId)!;
 
     return this.db.transaction(async (tx) => {
@@ -148,7 +151,7 @@ export class CommerceService {
           const curName = this.catalogue.restaurant(cart.restaurantId)?.name ?? cart.restaurantId;
           const base = baseName(dish.name);
           const same = this.catalogue
-            .menu(v, cart.restaurantId, false, input.avoid_allergens ?? [])
+            .menu(v, cart.restaurantId)
             .dishes.filter((d) => baseName(d.name) === base)
             .sort((a, b) => b.rating - a.rating)
             .slice(0, 3);
@@ -211,9 +214,9 @@ export class CommerceService {
     return this.buildCartView(await this.touchCart(tx, userId, active, out), out, v);
   }
 
-  async setCart(userId: string, items: { dish_id: string; quantity: number }[], avoid: string[] = []): Promise<CartView> {
-    const v = await this.viewer(userId);
-    for (const i of items) this.addable(v, i.dish_id, avoid);
+  async setCart(userId: string, items: { dish_id: string; quantity: number }[], said: Stated = {}): Promise<CartView> {
+    const v = await this.viewer(userId, said);
+    for (const i of items) this.addable(v, i.dish_id);
     return this.db.transaction(async (tx) => {
       await this.lockCart(tx, userId);
       return this.writeLines(tx, userId, items.map((i) => ({ dishId: i.dish_id, quantity: i.quantity })), v);
@@ -221,14 +224,14 @@ export class CommerceService {
   }
 
   /** Safe dishes from the same restaurant that are milder, cheaper or quicker than one in the cart, most alike first. */
-  async swapOptions(userId: string, dishId: string, avoid: string[] = []): Promise<SwapOptions> {
-    const v = await this.viewer(userId);
+  async swapOptions(userId: string, dishId: string, said: Stated = {}): Promise<SwapOptions> {
+    const v = await this.viewer(userId, said);
     const lines = await this.cartLines(this.db, userId);
     const from = lines.some((l) => l.dishId === dishId) ? this.catalogue.dish(dishId) : undefined;
     if (!from) throw new DomainError("NOT_FOUND", `${dishId} is not in the cart`);
     const alike = (name: string) => (baseName(name) === baseName(from.name) ? 1 : 0) + similarity(baseName(name), baseName(from.name));
     const pool = this.catalogue
-      .menu(v, from.restaurantId, false, avoid)
+      .menu(v, from.restaurantId)
       .dishes.filter((d) => !lines.some((l) => l.dishId === d.id))
       .map((d) => ({ dish_id: d.id, name: d.name, veg_type: d.veg_type, spice_level: d.spice_level, price: d.price, prep_minutes: d.prep_minutes, rating: d.rating }))
       .sort((a, b) => alike(b.name) - alike(a.name) || b.rating - a.rating);
@@ -240,9 +243,9 @@ export class CommerceService {
   }
 
   /** Trades one cart line for another dish from the same restaurant, keeping its place and quantity. */
-  async swapItem(userId: string, fromId: string, toId: string, avoid: string[] = []): Promise<CartView> {
-    const v = await this.viewer(userId);
-    this.addable(v, toId, avoid);
+  async swapItem(userId: string, fromId: string, toId: string, said: Stated = {}): Promise<CartView> {
+    const v = await this.viewer(userId, said);
+    this.addable(v, toId);
     return this.db.transaction(async (tx) => {
       const cart = await this.lockCart(tx, userId);
       const lines = await this.cartLines(tx, userId);
@@ -258,8 +261,8 @@ export class CommerceService {
    * Puts a past order back in the cart. Prices, opening hours, diet and allergies are checked as of now; dishes that no longer
    * pass are left out and reported. If none pass, the cart is left as it was. Nothing is ordered.
    */
-  async reorder(userId: string, orderId: string, avoid: string[] = []): Promise<ReorderResult> {
-    const v = await this.viewer(userId);
+  async reorder(userId: string, orderId: string, said: Stated = {}): Promise<ReorderResult> {
+    const v = await this.viewer(userId, said);
     const past = await this.getOrder(userId, orderId);
     const keep: { dishId: string; quantity: number }[] = [];
     const skipped: ReorderResult["skipped"] = [];
@@ -267,7 +270,7 @@ export class CommerceService {
     let first: DomainError | undefined;
     for (const i of past.items) {
       try {
-        const d = this.addable(v, i.dish_id, avoid);
+        const d = this.addable(v, i.dish_id);
         keep.push({ dishId: d.id, quantity: i.quantity });
         if (d.price !== i.unit_price) price_changes.push({ name: d.name, was: i.unit_price, now: d.price });
       } catch (e) {
@@ -306,8 +309,21 @@ export class CommerceService {
   }
 
   // ---------------- preview / place ----------------
-  async previewOrder(userId: string, restaurantId?: string): Promise<PreviewOrderOutput> {
-    const v = await this.viewer(userId);
+  /** Every dish must suit this user as of now. Rules can change after a dish is added: a new profile, or "no dairy" said in chat. */
+  private assertSuits(v: Viewer, lines: { dishId: string }[]) {
+    const unsafe = lines.flatMap((l) => {
+      const d = this.catalogue.dish(l.dishId)!;
+      const reasons = unsafeReasons(v.diet, v.allergens, { veg_type: d.vegType, jain_friendly: d.jainFriendly, allergens: d.allergens });
+      return reasons.length ? [{ dish_id: d.id, name: d.name, reasons }] : [];
+    });
+    if (!unsafe.length) return;
+    const allergen = unsafe.some((u) => u.reasons.some((x) => x.startsWith("contains")));
+    throw new DomainError(allergen ? "ALLERGEN_CONFLICT" : "DIET_VIOLATION",
+      `Already in the cart but not safe for this user: ${unsafe.map((u) => `${u.name} [${u.dish_id}] (${u.reasons.join("; ")})`).join(", ")}. Tell the user, remove it (quantity 0), and offer a safe alternative before billing.`, { unsafe });
+  }
+
+  async previewOrder(userId: string, restaurantId?: string, said: Stated = {}): Promise<PreviewOrderOutput> {
+    const v = await this.viewer(userId, said);
     const address = (await this.users.defaultAddress(userId))!;
     const [c] = await this.db.select().from(carts).where(eq(carts.userId, userId));
     const target = restaurantId ?? c?.restaurantId;
@@ -315,16 +331,7 @@ export class CommerceService {
     if (!target || !lines.length) throw new DomainError("CART_EMPTY", restaurantId ? "Nothing in the cart is from that restaurant" : "The cart is empty");
     const r = this.catalogue.restaurant(target)!;
     if (!this.catalogue.isOpenNow(r)) throw new DomainError("RESTAURANT_CLOSED", `${r.name} is closed and cannot take orders right now`);
-    // Re-validate every line against the *current* profile (it may have changed since items were added).
-    const avoid = effectiveAllergens(v.allergens);
-    for (const l of lines) {
-      const d = this.catalogue.dish(l.dishId)!;
-      const reasons = unsafeReasons(v.diet, avoid, { veg_type: d.vegType, jain_friendly: d.jainFriendly, allergens: d.allergens });
-      if (reasons.length) {
-        throw new DomainError(reasons.some((x) => x.startsWith("contains")) ? "ALLERGEN_CONFLICT" : "DIET_VIOLATION",
-          `${d.name} in the cart is no longer safe for this profile (${reasons.join("; ")}). Remove it first.`);
-      }
-    }
+    this.assertSuits(v, lines);
     const view = this.buildPlate(r.id, lines, v);
     const id = `cnf_${randomBytes(16).toString("hex")}`;
     const expiresAt = new Date(Date.now() + this.cfg.previewTtlMs);
@@ -351,6 +358,7 @@ export class CommerceService {
       const [dup] = await this.db.select({ id: orders.id }).from(orders).where(and(eq(orders.userId, userId), eq(orders.idempotencyKey, input.idempotency_key)));
       if (dup) return this.getOrder(userId, dup.id);
     }
+    const v = await this.viewer(userId);
     const orderId = await this.db.transaction(async (tx) => {
       const [p] = await tx.select().from(orderPreviews).where(eq(orderPreviews.id, input.confirmation_id)).for("update");
       if (!p || p.userId !== userId) throw new DomainError("INVALID_CONFIRMATION", "Unknown confirmation id. Call preview_order and get the user's explicit yes first.");
@@ -364,6 +372,7 @@ export class CommerceService {
       if (!lines.length || this.cartHash(p.restaurantId, lines) !== p.cartHash) {
         throw new DomainError("CART_CHANGED", "The cart changed after the preview. Call preview_order again and re-confirm with the user.");
       }
+      this.assertSuits(v, lines); // the profile may have changed while the bill was open
       const r = this.catalogue.restaurant(p.restaurantId)!;
       if (!this.catalogue.isOpenNow(r)) throw new DomainError("RESTAURANT_CLOSED", `${r.name} is closed and cannot take orders right now`);
       if (p.needsHighValueAck && input.high_value_ack !== true) {

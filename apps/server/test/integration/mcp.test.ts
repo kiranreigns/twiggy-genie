@@ -36,6 +36,11 @@ async function mcp(tok: string) {
   return { c, call };
 }
 
+const rest = (tok: string) => async (method: string, path: string, body?: unknown) => {
+  const r = await fetch(`${BASE}${path}`, { method, headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" }, ...(method === "GET" ? {} : { body: JSON.stringify(body ?? {}) }) });
+  return { status: r.status, body: (await r.json()) as any };
+};
+
 const clients: Client[] = [];
 afterAll(async () => {
   await Promise.all(clients.map((c) => c.close()));
@@ -189,10 +194,6 @@ describe("guardrails in code", () => {
 });
 
 describe("plate controls over REST: swap, undo, reorder", () => {
-  const rest = (tok: string) => async (method: string, path: string, body?: unknown) => {
-    const r = await fetch(`${BASE}${path}`, { method, headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" }, ...(method === "GET" ? {} : { body: JSON.stringify(body ?? {}) }) });
-    return { status: r.status, body: (await r.json()) as any };
-  };
   const lines = (c: any) => c.items.map((i: any) => [i.dish_id, i.quantity]);
   const buy = async (go: ReturnType<typeof rest>) => {
     const p = await go("POST", "/api/orders/preview");
@@ -279,6 +280,63 @@ describe("plate controls over REST: swap, undo, reorder", () => {
     const ids = [...o.milder, ...o.cheaper, ...o.faster].map((d: any) => d.dish_id);
     const menu = (await go("GET", "/api/restaurants/R043/menu")).body.dishes;
     expect(menu.filter((d: any) => ids.includes(d.id) && d.allergens.includes("dairy"))).toEqual([]);
+  });
+});
+
+describe("rules that change after a dish is already in the cart", () => {
+  const start = async (profile: object) => {
+    const tok = await token(profile), m = await mcp(tok);
+    clients.push(m.c);
+    return { call: m.call, go: rest(tok) };
+  };
+  const RASMALAI = "D0769";
+  const MEAT = "D0002";
+
+  it("refuses the bill for an allergy mentioned after the dish was added, and allows it once the dish is gone", async () => {
+    const { call } = await start({ diet: "veg", city: "Bengaluru" });
+    await call("add_to_cart", { dish_id: RASMALAI });
+    expect((await call("preview_order")).data.confirmation_id).toBeTruthy();
+    const r = await call("preview_order", { avoid_allergens: ["milk"] });
+    expect(r.error?.code).toBe("ALLERGEN_CONFLICT");
+    expect(r.error?.message).toContain(RASMALAI);
+    await call("update_cart_item", { dish_id: RASMALAI, quantity: 0 });
+    await call("add_to_cart", { dish_id: "D0001" });
+    const dosa = (await call("view_cart")).data.items[0];
+    const free = ["dairy", "gluten", "soy", "peanut", "tree_nut", "egg", "shellfish"].find((a) => !dosa.allergens.includes(a))!;
+    expect((await call("preview_order", { avoid_allergens: [free] })).data.confirmation_id).toBeTruthy();
+  });
+
+  it("applies a diet stated in chat to search, menu, add and bill, and never loosens the profile", async () => {
+    const { call } = await start({ diet: "nonveg", city: "Bengaluru" });
+    await call("add_to_cart", { dish_id: MEAT });
+    expect((await call("preview_order", { diet: "veg" })).error?.code).toBe("DIET_VIOLATION");
+    expect((await call("add_to_cart", { dish_id: MEAT, diet: "veg" })).error?.code).toBe("DIET_VIOLATION");
+    const found = (await call("search_restaurants", { diet: "jain" })).data.results.flatMap((r: any) => r.matching_dishes);
+    expect(found.length).toBeGreaterThan(0);
+    expect(found.every((d: any) => d.jain_friendly)).toBe(true);
+    const veg = await start({ diet: "veg", city: "Bengaluru" });
+    expect((await veg.call("add_to_cart", { dish_id: MEAT, diet: "nonveg" })).error?.code).toBe("DIET_VIOLATION");
+    const menu = (await veg.call("get_menu", { restaurant_id: "R001", diet: "nonveg" })).data.dishes;
+    expect(menu.every((d: any) => d.veg_type === "veg")).toBe(true);
+  });
+
+  it("refuses to place an open bill if the profile changed in the meantime", async () => {
+    const { call, go } = await start({ diet: "veg", city: "Bengaluru" });
+    await call("add_to_cart", { dish_id: RASMALAI });
+    const bill = (await call("preview_order")).data;
+    await go("PATCH", "/api/me", { allergens: ["dairy"] });
+    expect((await call("place_order", { confirmation_id: bill.confirmation_id })).error?.code).toBe("ALLERGEN_CONFLICT");
+    await go("PATCH", "/api/me", { allergens: [] });
+    expect((await call("place_order", { confirmation_id: bill.confirmation_id })).data.status).toBe("PLACED");
+  });
+
+  it("uses what was said in chat for the app's buttons and bill", async () => {
+    const { go } = await start({ diet: "nonveg", city: "Bengaluru" });
+    await go("PUT", "/api/cart", { items: [{ dish_id: MEAT, quantity: 1 }] });
+    const conv = (await go("POST", "/api/conversations")).body;
+    await go("PUT", `/api/conversations/${conv.id}`, { state: { genie: { constraints: { avoid_allergens: [], diet: "veg" } } }, messages: [] });
+    expect((await go("POST", "/api/cart/items", { dish_id: MEAT })).body.error.code).toBe("DIET_VIOLATION");
+    expect((await go("POST", "/api/orders/preview", {})).body.error.code).toBe("DIET_VIOLATION");
   });
 });
 

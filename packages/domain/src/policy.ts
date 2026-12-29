@@ -21,6 +21,16 @@ export function dietAllows(diet: Diet, dish: DishLike): boolean {
   }
 }
 
+/** Loosest to strictest: each diet allows only dishes the one before it allows. */
+const STRICTNESS: readonly Diet[] = ["nonveg", "eggetarian", "veg", "jain"];
+
+/** The stricter of the saved diet and one stated in chat, so a chat message can never loosen the profile. */
+export function stricterDiet(saved: Diet, stated?: Diet): Diet {
+  // An unknown saved diet stays as it is: dietAllows() already treats it as the strictest.
+  if (!stated || !STRICTNESS.includes(saved)) return saved;
+  return STRICTNESS.indexOf(stated) > STRICTNESS.indexOf(saved) ? stated : saved;
+}
+
 /** Union of profile allergens and conversation-level extras. Extras can only tighten. */
 export function effectiveAllergens(profile: readonly string[], extra: readonly string[] = []): Allergen[] {
   const out = new Set<Allergen>();

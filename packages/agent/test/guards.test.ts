@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asksForAChange, decideApproval, extractConstraints, isAffirmative } from "../src/guards";
+import { asksForAChange, decideApproval, extractConstraints, isAffirmative, statedDiet } from "../src/guards";
 
 describe("isAffirmative", () => {
   it.each(["yes", "Yes!", "yes please", "ok go ahead", "confirm", "haan", "haan ji, kar do", "place the order", "yes, I'm sure", "sure"])(
@@ -16,7 +16,7 @@ describe("isAffirmative", () => {
 describe("extractConstraints", () => {
   it("parses the flagship request", () => {
     const c = extractConstraints("order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian");
-    expect(c).toEqual({ avoid_allergens: ["peanut"], max_total: 300, max_eta_min: 30 });
+    expect(c).toEqual({ avoid_allergens: ["peanut"], diet: "veg", max_total: 300, max_eta_min: 30 });
   });
   it.each([
     ["chinese food, I am allergic to soy", ["soy"]],
@@ -48,6 +48,23 @@ describe("extractConstraints", () => {
     for (const t of ["30 minute ke andar", "30 min tak", "45 minutes or less", "10 baje tak"]) expect(extractConstraints(t).max_total).toBeUndefined();
     expect(extractConstraints("30 minute ke andar").max_eta_min).toBe(30);
     expect(extractConstraints("under 40 minutes").max_total).toBeUndefined();
+  });
+});
+
+describe("statedDiet", () => {
+  it.each([
+    ["I'm vegetarian today", "veg"], ["I’m vegetarian", "veg"], ["i am a strict vegetarian", "veg"], ["we're all pure veg", "veg"], ["veg only please", "veg"],
+    ["I only eat veg", "veg"], ["sirf veg", "veg"], ["main veg hoon", "veg"], ["main shakahari khata hoon", "veg"], ["no non-veg today", "veg"], ["I don't eat non veg", "veg"],
+    ["I'm jain", "jain"], ["jain food only", "jain"], ["I'm not vegetarian, I'm jain", "jain"], ["I'm eggetarian", "eggetarian"], ["no meat please", "eggetarian"],
+  ])("%s -> %s", (t, diet) => expect(statedDiet(t)).toBe(diet));
+  it.each(["I'm non-vegetarian", "non-veg is fine now", "today I'm eating non veg", "I'm not vegetarian"])("%s takes it back", (t) => expect(statedDiet(t)).toBe("profile"));
+  it.each(["a veg biryani", "add one veg main dish", "main veg dish under 300", "a vegetarian dinner without dairy", "is it veg?", "not only veg", "fresh vegetables", "chicken biryani for two", "yes"])(
+    "%s is not a statement about the user", (t) => expect(statedDiet(t)).toBeUndefined());
+  it("lasts until the user changes it, and vegan also avoids dairy", () => {
+    const a = extractConstraints("I'm vegetarian today");
+    expect(extractConstraints("make it two", a)).toEqual(a);
+    expect(extractConstraints("non-veg is fine now", a).diet).toBeUndefined();
+    expect(extractConstraints("I'm vegan")).toMatchObject({ diet: "veg", avoid_allergens: ["dairy"] });
   });
 });
 

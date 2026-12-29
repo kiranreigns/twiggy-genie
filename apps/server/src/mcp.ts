@@ -83,7 +83,7 @@ export function buildMcpServer(ctx: AppContext, user: User, log: (o: object) => 
         "Search restaurants in the user's city with optional filters (free-text query, cuisine, price, rating, delivery ETA, spice, extra allergens). Results only include dishes safe for the user's diet and allergens; hidden_unsafe_count tells you how many matches were hidden." + UNTRUSTED,
       input: SearchRestaurantsInput, output: SearchRestaurantsOutput, readOnly: true,
     },
-    async (u, input) => catalogue.search(await commerce.viewer(u.id), input),
+    async (u, input) => catalogue.search(await commerce.viewer(u.id, input), input),
     (o) => `${o.results.length} restaurant(s) in ${o.city}.${o.note ? " " + o.note : ""}`,
   );
 
@@ -94,7 +94,7 @@ export function buildMcpServer(ctx: AppContext, user: User, log: (o: object) => 
       description: "Menu for one restaurant with per-dish price, spice, allergens, ETA and whether it is safe for this user." + UNTRUSTED,
       input: GetMenuInput, output: GetMenuOutput, readOnly: true,
     },
-    async (u, input) => catalogue.menu(await commerce.viewer(u.id), input.restaurant_id, input.include_unsafe, input.avoid_allergens),
+    async (u, input) => catalogue.menu(await commerce.viewer(u.id, input), input.restaurant_id, input.include_unsafe),
     (o) => `${o.restaurant.name}: ${o.dishes.length} dish(es)${o.restaurant.is_open ? "" : " (CLOSED: cannot order)"}.`,
   );
 
@@ -136,7 +136,7 @@ export function buildMcpServer(ctx: AppContext, user: User, log: (o: object) => 
         `Validate the cart and return an order preview with a confirmation_id (expires in a few minutes). Show the items, total, ETA and address to the user and ask for an explicit yes before calling place_order. If requires_high_value_ack is true (total above ₹${HIGH_VALUE_THRESHOLD}), the user must confirm the amount a second time.`,
       input: PreviewOrderInput, output: PreviewOrderOutput,
     },
-    (u, input) => commerce.previewOrder(u.id, input.restaurant_id),
+    (u, input) => commerce.previewOrder(u.id, input.restaurant_id, input),
     (o) => `Preview ₹${o.total}, ETA ${o.eta_min} min, confirmation_id ${o.confirmation_id}. Ask the user to confirm.`,
   );
 

@@ -4,6 +4,8 @@ import { z } from "zod";
 export const DIETS = ["veg", "eggetarian", "jain", "nonveg"] as const;
 export const Diet = z.enum(DIETS);
 export type Diet = z.infer<typeof Diet>;
+/** What a user said about food in chat. It is added to the saved profile and can only make it stricter. */
+export type Stated = { avoid_allergens?: string[]; diet?: Diet };
 
 export const ALLERGENS = ["dairy", "gluten", "soy", "peanut", "tree_nut", "egg", "shellfish"] as const;
 export const Allergen = z.enum(ALLERGENS);
@@ -138,6 +140,7 @@ export const SearchRestaurantsInput = z.object({
   spice_min: z.number().int().min(1).max(5).optional(),
   spice_max: z.number().int().min(1).max(5).optional(),
   avoid_allergens: z.array(z.string()).max(20).optional().describe("Extra allergens to avoid for this request (profile allergens are always applied)"),
+  diet: Diet.optional().describe("A diet the user stated in this conversation. It can only make the profile's diet stricter"),
   include_closed: z.boolean().optional().describe("Include closed restaurants (they cannot take orders)"),
   limit: z.number().int().min(1).max(20).optional(),
 });
@@ -160,6 +163,7 @@ export const GetMenuInput = z.object({
   restaurant_id: z.string().regex(/^R\d{3}$/).describe("Restaurant id like R001"),
   include_unsafe: z.boolean().optional().describe("Also list dishes unsafe for this user (flagged, cannot be added)"),
   avoid_allergens: z.array(z.string()).max(20).optional().describe("Extra allergens the user mentioned in this conversation"),
+  diet: Diet.optional().describe("A diet the user stated in this conversation. It can only make the profile's diet stricter"),
 });
 export const GetMenuOutput = z.object({
   restaurant: RestaurantView,
@@ -174,6 +178,7 @@ export const AddToCartInput = z.object({
   replace_cart: z.boolean().optional().describe("Empty the cart first if it holds items from another restaurant"),
   separate_order: z.boolean().optional().describe("Keep what is in the cart and hold this dish as a second order from its own restaurant, with its own bill and confirmation"),
   avoid_allergens: z.array(z.string()).max(20).optional().describe("Extra allergens the user mentioned in this conversation"),
+  diet: Diet.optional().describe("A diet the user stated in this conversation. It can only make the profile's diet stricter"),
 });
 export type AddToCartInput = z.input<typeof AddToCartInput>;
 
@@ -224,6 +229,8 @@ export type ReorderResult = {
 
 export const PreviewOrderInput = z.object({
   restaurant_id: z.string().regex(/^R\d{3}$/).optional().describe("Which order to preview when the cart holds several restaurants. Defaults to the main one"),
+  avoid_allergens: z.array(z.string()).max(20).optional().describe("Extra allergens the user mentioned in this conversation, even after adding a dish"),
+  diet: Diet.optional().describe("A diet the user stated in this conversation. It can only make the profile's diet stricter"),
 });
 export const MAX_RESTAURANTS_PER_CART = 3;
 

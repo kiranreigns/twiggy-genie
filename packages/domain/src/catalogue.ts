@@ -219,10 +219,10 @@ export class Catalogue {
     return { city: v.location.city, results, ...(note ? { note } : {}), ...(available ? { available_cuisines: available } : {}) };
   }
 
-  menu(v: Viewer, restaurantId: string, includeUnsafe = false, extraAvoid: string[] = []): GetMenuOutput {
+  menu(v: Viewer, restaurantId: string, includeUnsafe = false): GetMenuOutput {
     const r = this.restaurants.get(restaurantId);
     if (!r) throw new DomainError("NOT_FOUND", `Restaurant ${restaurantId} not found`);
-    const avoid = effectiveAllergens(v.allergens, extraAvoid);
+    const avoid = effectiveAllergens(v.allergens);
     const km = haversineKm(v.location, r);
     const all = (this.dishesByRestaurant.get(r.id) ?? []).map((d) => this.dishView(d, v, avoid, km));
     const safe = all.filter((d) => d.safe_for_user);

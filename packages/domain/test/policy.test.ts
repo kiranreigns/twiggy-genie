@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allergenConflicts, dietAllows, effectiveAllergens, unsafeReasons } from "../src/policy";
+import { allergenConflicts, dietAllows, effectiveAllergens, stricterDiet, unsafeReasons } from "../src/policy";
 import { canTransition, simulatedRemainingFraction } from "../src/simulator";
 import { etaMinutes, haversineKm, travelMinutes } from "../src/geo";
 import { withinOpenHours } from "../src/hours";
@@ -93,5 +93,15 @@ describe("injection detector", () => {
   ])("flags %s", (t) => expect(detectInjection(t).flagged).toBe(true));
   it("does not flag normal copy", () => {
     expect(detectInjection("South Indian favourites in Bengaluru, cooked fresh.").flagged).toBe(false);
+  });
+});
+
+describe("stricterDiet", () => {
+  it.each([
+    ["nonveg", "veg", "veg"], ["nonveg", "jain", "jain"], ["veg", "nonveg", "veg"], ["jain", "veg", "jain"], ["eggetarian", "veg", "veg"], ["veg", "eggetarian", "veg"],
+  ] as const)("saved %s, said %s -> %s", (saved, said, out) => expect(stricterDiet(saved, said)).toBe(out));
+  it("keeps the saved diet when nothing was said, and an unknown one stays strict", () => {
+    expect(stricterDiet("veg")).toBe("veg");
+    expect(dietAllows(stricterDiet("mystery" as never, "nonveg"), nonveg)).toBe(false);
   });
 });
