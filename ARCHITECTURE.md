@@ -125,7 +125,7 @@ A search returns a few dishes per restaurant to keep model calls small. `get_men
 
 ## Genie's memory
 
-The server stores the conversation, the open bills and the limits you stated. The browser sends only its newest message, so nobody can forge history or a confirmation. Limits such as "under ₹300" end with the order. Allergies mentioned in chat stay for the whole conversation and can only make the rules stricter.
+The server stores the conversation, the open bills and the limits you stated. The browser sends only its newest message, so nobody can forge history or a confirmation. Limits such as "under ₹300" end with the order. Allergies and a diet mentioned in chat stay for the whole conversation, apply to dishes already in the cart, and can only make the saved rules stricter.
 
 ## Signing in
 

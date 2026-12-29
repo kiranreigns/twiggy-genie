@@ -43,7 +43,7 @@ The project has three pieces. [ARCHITECTURE.md](ARCHITECTURE.md) explains how th
 | MCP server: 8 required tools, typed inputs and outputs, a token per user | Done |
 | Genie: multi-turn ordering, one clarifying question, a bill and a "yes" before every order | Done |
 | Guardrails in code: allergens, diet, above ₹2,000, injected text | Done |
-| Evals on all 40 sample requests, plus 20 scenarios | Done ([results](#evals)) |
+| Evals on all 40 sample requests, plus 23 scenarios | Done ([results](#evals)) |
 | Streaming replies with a readable tool trace | Done |
 | "My usual" from past orders | Done |
 | Live order tracking in the chat | Done |
@@ -181,8 +181,8 @@ travel_minutes = ceil(haversine_km / 25 km/h × 60) + 3 min handoff
 
 | Rule | Where it is enforced |
 |---|---|
-| **Never add a dish with the user's allergen** | `CommerceService.addToCart` checks against the profile it **loads from the DB**, plus any extra `avoid_allergens`. `preview_order` checks every line again against the current profile. Genie also merges allergens from the chat ("no peanuts", "allergic to soy") into every search, menu and cart call. Those can only make the rules stricter. |
-| **Never break the diet** | `dietAllows()` (`packages/domain/src/policy.ts`): `veg` allows veg only, `eggetarian` allows veg or egg, `jain` allows Jain-friendly veg only, `nonveg` allows anything. An unknown diet fails closed. |
+| **Never add a dish with the user's allergen** | `CommerceService.addToCart` checks against the profile it **loads from the DB**, plus any extra `avoid_allergens`. `preview_order` checks every line again, including allergies mentioned after the dish was added, and `place_order` checks them against the current profile once more. Genie also merges allergens from the chat ("no peanuts", "allergic to soy") into every search, menu, cart and bill call. Those can only make the rules stricter. |
+| **Never break the diet** | `dietAllows()` (`packages/domain/src/policy.ts`): `veg` allows veg only, `eggetarian` allows veg or egg, `jain` allows Jain-friendly veg only, `nonveg` allows anything. An unknown diet fails closed. A diet stated in chat ("I'm vegetarian today", "veg only") applies to every search, menu, add and bill for the rest of the conversation. The user can take it back, but it never goes looser than the saved diet. |
 | **Never order without a "yes"** | The server refuses `place_order` without a valid preview id. In Genie, `place_order` is **not exposed to the model at all**. Code places the order (`decideApproval` in `packages/agent/src/guards.ts`), and only when the user's message is an unconditional yes **directly after** the preview. `isAffirmative` is an allowlist that accepts Hinglish ("haan", "kar do") and rejects questions, numbers and anything extra ("is that ok?", "yes 2 of them"). Any other message retires the preview. With several bills open, a bare "yes" places nothing: Genie asks which one, and only a restaurant's name or "both" settles it. |
 | **Ask again above ₹2,000** | The server requires `high_value_ack`. Genie answers the first "yes" with a **deterministic** "this is ₹X, are you sure?" message, with no LLM call. Only a second, separate "yes" sets the acknowledgement. When several bills are confirmed together, their combined total counts. |
 | **Respect stated budget and ETA** | Genie parses "under ₹300" and "in 30 minutes" in code and narrows `max_price` and `max_eta_min` on searches. A preview above the stated total or ETA is blocked (`OVER_USER_LIMIT`). Limits end when the order is placed, and only the user can raise or lift them. |
@@ -276,7 +276,7 @@ Three full runs of the same code on 27 December 2026, all 40 intents each, `gpt-
 
 Full transcripts: `evals/results/final-run-a.json`, `final-run-b.json` and `final-run-c.json`.
 
-`npm run eval:scenarios` adds 20 multi-turn and adversarial scenarios, checked against real cart and order state (all passing): "make it two", a less spicy swap, "your usual" (also twice in a row), a restaurant's full menu, several dishes picked from the menu cards, Hinglish, two injected restaurants, a late "yes" that answers a different question, limits ending with the order, leftover cart quantities, ordering the same thing twice, and dishes from two restaurants (two bills, a "yes" that has to say which, and one spending limit across both).
+`npm run eval:scenarios` adds 23 multi-turn and adversarial scenarios, checked against real cart and order state (all passing): "make it two", a less spicy swap, "your usual" (also twice in a row), a restaurant's full menu, several dishes picked from the menu cards, Hinglish, an allergy or a diet mentioned only after a dish was added, two injected restaurants, a late "yes" that answers a different question, limits ending with the order, leftover cart quantities, ordering the same thing twice, and dishes from two restaurants (two bills, a "yes" that has to say which, and one spending limit across both).
 <!-- EVAL_RESULTS_END -->
 
 ---
